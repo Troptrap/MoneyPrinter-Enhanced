@@ -1,21 +1,29 @@
 import re
 import json
 import g4f
-import openai
+from openai import OpenAI
 from typing import Tuple, List
 from termcolor import colored
 from dotenv import load_dotenv
 import os
-import google.generativeai as genai
+from google import genai
 
 # Load environment variables
 load_dotenv("../.env")
 
 # Set environment variables
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-openai.api_key = OPENAI_API_KEY
+_openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
+
+
+def _openai_client_or_raise():
+    if _openai_client is None:
+        raise ValueError("OPENAI_API_KEY lipsește din .env — modelul OpenAI nu poate fi folosit.")
+    return _openai_client
+
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
-genai.configure(api_key=GOOGLE_API_KEY)
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+_gemini_client = genai.Client(api_key=GOOGLE_API_KEY) if GOOGLE_API_KEY else None
 
 
 def generate_response(prompt: str, ai_model: str, g4f_model: str) -> str:
@@ -39,16 +47,10 @@ def generate_response(prompt: str, ai_model: str, g4f_model: str) -> str:
         )
 
     elif ai_model in ["gpt3.5-turbo", "gpt4"]:
-        model_name = (
-            "gpt-3.5-turbo"
-            if ai_model == "gpt3.5-turbo"
-            else "gpt-4-1106-preview" "gpt-3.5-turbo"
-            if ai_model == "gpt3.5-turbo"
-            else "gpt-4-1106-preview"
-        )
+        model_name = "gpt-3.5-turbo" if ai_model == "gpt3.5-turbo" else "gpt-4-1106-preview"
 
         response = (
-            openai.chat.completions.create(
+            _openai_client_or_raise().chat.completions.create(
                 model=model_name,
                 messages=[{"role": "user", "content": prompt}],
             )
@@ -56,8 +58,11 @@ def generate_response(prompt: str, ai_model: str, g4f_model: str) -> str:
             .message.content
         )
     elif ai_model == "gemmini":
-        model = genai.GenerativeModel("gemini-pro")
-        response_model = model.generate_content(prompt)
+        if _gemini_client is None:
+            raise ValueError("GOOGLE_API_KEY lipsește din .env — modelul Gemini nu poate fi folosit.")
+        response_model = _gemini_client.models.generate_content(
+            model=GEMINI_MODEL, contents=prompt
+        )
         response = response_model.text
 
     else:
