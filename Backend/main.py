@@ -1,4 +1,5 @@
 import os
+import sys
 import requests
 import json
 import g4f
@@ -8,7 +9,17 @@ from edgevoice import voices_list, msft_tts
 import gpt
 from video import save_video, generate_subtitles, combine_videos, generate_video
 from utils import clean_dir, concat_audio, process_music
-from paths import TEMP_DIR, FRONTEND_DIR, MEDIA_DIR, SUBTITLES_DIR, MUSIC_DIR
+from paths import (
+    PROJECT_ROOT,
+    TEMP_DIR,
+    FRONTEND_DIR,
+    MEDIA_DIR,
+    SUBTITLES_DIR,
+    MUSIC_DIR,
+    ENV_PATH,
+    AUDIO_LIBRARY_PATH,
+    CLIENT_SECRETS_PATH,
+)
 from tiktokvoice import tiktok_tts
 from flask_cors import CORS
 from termcolor import colored
@@ -48,6 +59,17 @@ def ensure_nltk_tokenizer():
 
 ensure_nltk_tokenizer()
 
+# Run from the project root no matter where the server was started from.
+# All backend paths are absolute (see paths.py), but srt_equalizer
+# rejects any file outside the current working directory as a "path
+# traversal attempt", which is what broke subtitle generation when the
+# server was started from Backend/ and subtitles lived in ../subtitles.
+# Absolutize argv[0] first: Flask's debug reloader restarts the server
+# as "python <argv[0]>", which would look for main.py in the project
+# root after the chdir and fail to find it.
+sys.argv[0] = os.path.abspath(sys.argv[0])
+os.chdir(PROJECT_ROOT)
+
 
 def disable_endpoint_logs():
     """Disable logs for requests to specific endpoints."""
@@ -64,7 +86,7 @@ def disable_endpoint_logs():
 
 
 # Load environment variables
-load_dotenv("../.env")
+load_dotenv(ENV_PATH)
 disable_endpoint_logs()
 # Set environment variables
 # change_settings({"IMAGEMAGICK_BINARY": os.getenv("IMAGEMAGICK_BINARY")})
@@ -76,7 +98,7 @@ UNSPLASH_API_KEY = os.getenv("UNSPLASH_ACCESS_KEY")
 app = Flask(__name__, static_folder=FRONTEND_DIR)
 CORS(app)
 
-app.config["UPLOAD_PATH"] = "media"
+app.config["UPLOAD_PATH"] = MEDIA_DIR
 # Constants
 HOST = "127.0.0.1"
 PORT = 8080
@@ -120,7 +142,7 @@ def _media_urls(url, headers, extract):
 
 
 def _load_songs():
-    with open("audiolibrary.json") as f:
+    with open(AUDIO_LIBRARY_PATH) as f:
         return json.load(f)
 
 
@@ -138,15 +160,17 @@ def upload_file():
   files = request.files.getlist('files')
   print(files)
   for uploaded_file in files:
-    print(f"Saving file: {uploaded_file.filename}")
-    if uploaded_file.filename != '':
-        uploaded_file.save(os.path.join(MEDIA_DIR,uploaded_file.filename))
+    filename = os.path.basename(uploaded_file.filename)
+    print(f"Saving file: {filename}")
+    if filename != '':
+        os.makedirs(MEDIA_DIR, exist_ok=True)
+        uploaded_file.save(os.path.join(MEDIA_DIR, filename))
     with open(os.path.join(MEDIA_DIR, "list.json"), "r+") as f:
       try:
         data = json.load(f)  
       except json.JSONDecodeError:
         data = {}  
-      data[uploaded_file.filename] = uploaded_file.filename  
+      data[filename] = filename  
       f.seek(0)  
       json.dump(data, f)
   return jsonify('Uploaded')
@@ -154,11 +178,25 @@ def upload_file():
 
 def generate_pexels_video_pairs(data):
     vids = {}
-    for count, video in enumerate(data["videos"]):
-        big_url = f"https://www.pexels.com/video/{video['id']}/download/"
-        small_url = video["video_files"][0]["link"]
-        thumb = video["video_pictures"][0]["picture"]
-        vids[count] = {"big_url": big_url, "small_url": small_url, "thumb": thumb}
+    for video in data.get("videos", []):
+        video_files = video.get("video_files", [])
+        # Download link: the HD variant, whatever its resolution. The old
+        # https://www.pexels.com/video/<id>/download/ trick no longer works.
+        hd_file = next(
+            (
+                video_file
+                for video_file in video_files
+                if video_file.get("quality") == "hd" and video_file.get("link")
+            ),
+            None,
+        )
+        if hd_file is None:
+            continue
+        big_url = hd_file["link"]
+        small_url = video_files[0].get("link", "")
+        pictures = video.get("video_pictures") or []
+        thumb = pictures[0].get("picture", "") if pictures else ""
+        vids[len(vids)] = {"big_url": big_url, "small_url": small_url, "thumb": thumb}
     return vids
 
 
@@ -317,7 +355,7 @@ def generate_voiceover():
         subtitles_path = None
         
     if use_music:
-        music_file = os.path.abspath(data["bgSong"])
+        music_file = os.path.join(MUSIC_DIR, os.path.basename(data["bgSong"]))
         print("Processing music File: " + music_file)
         process_music(music_file)
         message_put("Audio generation complete")
@@ -359,10 +397,54 @@ def generate_sample():
     return jsonify("Sample generated")
 
 
+def _available_g4f_models():
+    """Model names whose provider actually resolves in the installed g4f.
+
+    g4f.Model.__all__() also lists models mapped to providers that no
+    longer exist (e.g. mixtral-8x7b -> Together), which then fail with
+    ProviderNotFoundError at generation time. Keep only the models that
+    g4f itself can resolve, excluding those whose providers are all
+    explicitly marked as not working. If the resolver cannot be
+    imported, fall back to the unfiltered list rather than an empty one.
+    """
+    names = [name for name in g4f.Model.__all__() if name]
+    try:
+        from g4f.client.service import get_model_and_provider
+    except Exception:
+        return names
+    resolved = []
+    resolved_without_auth = []
+    for name in names:
+        try:
+            _, provider = get_model_and_provider(name, None, logging=False)
+        except TypeError:
+            try:
+                _, provider = get_model_and_provider(name, None)
+            except Exception:
+                continue
+        except Exception:
+            continue
+        providers = getattr(provider, "providers", None)
+        if not isinstance(providers, (list, tuple)):
+            providers = [provider]
+        # Exclude only when every provider is explicitly not working;
+        # a missing "working" attribute (or a provider given as a plain
+        # string) counts as unknown and keeps the model.
+        if providers and all(
+            getattr(item, "working", None) is False for item in providers
+        ):
+            continue
+        resolved.append(name)
+        if not providers or not all(
+            getattr(item, "needs_auth", False) for item in providers
+        ):
+            resolved_without_auth.append(name)
+    return resolved_without_auth or resolved
+
+
 @app.route("/g4f-models", methods=["GET"])
 def g4f_models_list():
-    g4fm = g4f.Model.__all__()
-    return jsonify(g4fm)
+    return jsonify(_available_g4f_models())
 
 
 @app.route("/check_messages")
@@ -482,11 +564,11 @@ def grabSongs(songid):
 
     fullpath = os.path.normpath(os.path.join(base_path, songfile))
     print(fullpath)
-    if not fullpath.startswith(base_path):
+    if os.path.commonpath([fullpath, base_path]) != base_path:
         raise Exception("not allowed")
 
     if os.path.exists(fullpath):
-        return jsonify({"downloaded": "true", "filename": fullpath})
+        return jsonify({"downloaded": "true", "filename": f"music/{songfile}"})
     else:
         songurl = "http://docs.google.com/uc?export=open&id=" + songid
 
@@ -499,7 +581,7 @@ def grabSongs(songid):
                     if chunk:  # Filter out keep-alive new chunks
                         f.write(chunk)
 
-            return jsonify({"downloaded": "true", "filename": fullpath})
+            return jsonify({"downloaded": "true", "filename": f"music/{songfile}"})
 
         except requests.exceptions.RequestException as err:
             print(f"Error downloading song: {err}")
@@ -765,7 +847,7 @@ def generate():
 
     message_put("Subtitles generated")
     if use_music:
-        music_file = os.path.abspath(data["bgSong"])
+        music_file = os.path.join(MUSIC_DIR, os.path.basename(data["bgSong"]))
         print("Processing music File: " + music_file)
         process_music(music_file)
         message_put("Audio generation complete")
@@ -844,7 +926,7 @@ def generate():
     if automate_youtube_upload:
         # Start Youtube Uploader
         # Check if the CLIENT_SECRETS_FILE exists
-        client_secrets_file = os.path.abspath("./client_secret.json")
+        client_secrets_file = CLIENT_SECRETS_PATH
         SKIP_YT_UPLOAD = False
         if not os.path.exists(client_secrets_file):
             SKIP_YT_UPLOAD = True
@@ -862,7 +944,7 @@ def generate():
             video_category_id = "28"  # Science & Technology
             privacyStatus = "private"  # "public", "private", "unlisted"
             video_metadata = {
-                "video_path": os.path.abspath(os.path.join(TEMP_DIR, final_video_path)),
+                "video_path": os.path.abspath(final_video_path),
                 "title": title,
                 "description": description,
                 "category": video_category_id,

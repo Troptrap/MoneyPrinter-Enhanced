@@ -72,18 +72,19 @@ function checkForMessages() {
 function listFreeModels() {
 	if (aiModel.value === "g4f") {
 		g4fmodel.classList.remove("hidden");
+		g4fmodel.innerHTML = "";
 		fetch("/g4f-models")
 			.then((response) => response.json())
 			.then((data) => {
-				for (let item of data) {
+				data.forEach((item, index) => {
 					let option = document.createElement("option");
 					option.text = item;
 					option.value = item;
-					if (option.value == "mixtral-8x7b") {
+					if (index === 0) {
 						option.setAttribute("selected", "selected");
 					}
 					g4fmodel.appendChild(option);
-				}
+				});
 			});
 	} else {
 		g4fmodel.innerHTML = "";
