@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ro">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>MoneyPrinter — Storyboard</title>
+		<link
+			rel="icon"
+			href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>💸</text></svg>" />
+		<link rel="stylesheet" href="storyboard.css" type="text/css" media="all" />
+	</head>
+	<body>
+		<header>
+			<h1>Storyboard</h1>
+			<p>
+				Script editabil → scene → alegi clipurile per scenă → voce →
+				video. Proiectul se salvează automat.
+			</p>
+			<p><a href="/">← Flux automat</a> · <a href="/manual.html">Flux manual vechi</a></p>
+		</header>
+
+		<section class="panel" id="global-bar">
+			<div class="grid">
+				<label>
+					Subiect
+					<input type="text" id="subject" placeholder="Despre ce e clipul?" />
+				</label>
+				<label>
+					Durată țintă script (secunde)
+					<input type="number" id="target-seconds" value="60" min="10" max="1800" />
+				</label>
+				<label>
+					Durată țintă scenă (secunde)
+					<input type="number" id="target-scene-seconds" value="7" min="3" max="30" />
+				</label>
+				<label>
+					Model AI
+					<select id="ai-model">
+						<option value="g4f">g4f (gratuit)</option>
+						<option value="gpt3.5-turbo">OpenAI GPT-3.5</option>
+						<option value="gpt4">OpenAI GPT-4</option>
+						<option value="gemmini">Gemini Pro</option>
+						<option value="gemini-live">Gemini Live</option>
+					</select>
+				</label>
+				<label id="g4f-model-wrap">
+					Model g4f
+					<select id="g4f-model"></select>
+				</label>
+				<label>
+					Format
+					<select id="format">
+						<option value="portrait">Portrait (9:16)</option>
+						<option value="landscape">Landscape (16:9)</option>
+					</select>
+				</label>
+				<label>
+					Motor TTS
+					<select id="tts-engine">
+						<option value="microsoft">Microsoft (edge)</option>
+						<option value="tiktok">TikTok</option>
+						<option value="gemini">Gemini</option>
+					</select>
+				</label>
+				<label id="voice-microsoft-wrap">
+					Voce Microsoft
+					<input type="text" id="voice-microsoft" value="en-US-AriaNeural" />
+				</label>
+				<label id="voice-tiktok-wrap" class="hidden">
+					Voce TikTok
+					<select id="voice-tiktok">
+						<option value="en_us_001">English US - Female</option>
+						<option value="en_us_006">English US - Male 1</option>
+						<option value="en_us_009">English US - Male 3</option>
+						<option value="en_uk_001">English UK - Male</option>
+						<option value="en_au_001">English AU - Female</option>
+						<option value="en_male_narration">Narrator</option>
+					</select>
+				</label>
+				<label id="voice-gemini-wrap" class="hidden">
+					Voce Gemini
+					<select id="voice-gemini">
+						<option value="Aoede">Aoede</option>
+						<option value="Charon">Charon</option>
+						<option value="Fenrir">Fenrir</option>
+						<option value="Kore">Kore</option>
+						<option value="Puck">Puck</option>
+						<option value="Orbit">Orbit</option>
+						<option value="Zephyr" selected>Zephyr</option>
+						<option value="Leda">Leda</option>
+						<option value="Orus">Orus</option>
+						<option value="Schedar">Schedar</option>
+					</select>
+				</label>
+				<label>
+					Poziție subtitrări
+					<select id="subtitles-position">
+						<option value="2">Jos</option>
+						<option value="5">Centru</option>
+						<option value="8">Sus</option>
+					</select>
+				</label>
+				<label>
+					Tip media căutat
+					<select id="media-type">
+						<option value="video">Video</option>
+						<option value="photo">Foto</option>
+					</select>
+				</label>
+				<fieldset>
+					<legend>Surse media</legend>
+					<label class="inline"><input type="checkbox" class="media-source" value="pexels" checked /> Pexels</label>
+					<label class="inline"><input type="checkbox" class="media-source" value="pixabay" checked /> Pixabay</label>
+					<label class="inline"><input type="checkbox" class="media-source" value="unsplash" checked /> Unsplash</label>
+					<label class="inline"><input type="checkbox" class="media-source" value="flickr" checked /> Flickr</label>
+				</fieldset>
+				<div>
+					<label class="inline">
+						<input type="checkbox" id="use-music" /> Muzică de fundal
+					</label>
+					<button type="button" id="random-song">Melodie aleatorie</button>
+					<input type="hidden" id="bg-song" />
+					<div id="song-player"></div>
+				</div>
+			</div>
+		</section>
+
+		<section class="panel">
+			<h2>1. Script</h2>
+			<textarea
+				id="script"
+				rows="10"
+				placeholder="Scrie scriptul aici sau generează-l din subiect…"></textarea>
+			<div class="actions">
+				<button type="button" id="generate-script">Generează script cu AI</button>
+				<button type="button" id="split-scenes">2. Împarte în scene</button>
+				<span id="split-source" class="muted"></span>
+			</div>
+		</section>
+
+		<section>
+			<h2>3. Scene și clipuri</h2>
+			<div id="scenes"></div>
+			<p id="no-scenes" class="muted">
+				Nicio scenă încă. Generează sau scrie scriptul, apoi împarte-l în scene.
+			</p>
+		</section>
+
+		<section class="panel">
+			<h2>4. Voce și video</h2>
+			<div class="actions">
+				<button type="button" id="generate-voiceover">Generează vocea</button>
+				<button type="button" id="render">Generează video</button>
+				<a id="output-link" class="hidden" href="output.mp4" target="_blank" rel="noopener">
+					Deschide output.mp4
+				</a>
+			</div>
+			<div id="status" class="status" aria-live="polite"></div>
+			<div id="progress" class="progress"></div>
+		</section>
+
+		<script src="shared.js"></script>
+		<script src="storyboard.js"></script>
+	</body>
+</html>
