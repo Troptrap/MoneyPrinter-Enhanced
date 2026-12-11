@@ -22,6 +22,30 @@ import asyncio
 from nltk.tokenize import sent_tokenize
 from werkzeug import serving
 import time
+import nltk
+
+
+def ensure_nltk_tokenizer():
+    """Asigură datele tokenizerului înainte de primul sent_tokenize()."""
+    for resource in ("punkt_tab", "punkt"):
+        try:
+            nltk.data.find(f"tokenizers/{resource}")
+            return
+        except LookupError:
+            pass
+    for resource in ("punkt_tab", "punkt"):
+        try:
+            if nltk.download(resource, quiet=True):
+                return
+        except Exception:
+            pass
+    raise RuntimeError(
+        "Datele NLTK pentru sent_tokenize() lipsesc (punkt_tab / punkt). "
+        "Rulează o dată: python -c \"import nltk; nltk.download('punkt_tab')\""
+    )
+
+
+ensure_nltk_tokenizer()
 
 
 def disable_endpoint_logs():

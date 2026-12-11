@@ -6,11 +6,11 @@ Flask_Cors
 fleep
 g4f
 google_api_python_client
-google-generativeai
+google-genai
 httplib2
-nltk
+nltk>=3.9
 oauth2client
-openai
+openai>=1.0
 protobuf
 pydub
 python-dotenv
