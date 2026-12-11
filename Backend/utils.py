@@ -37,19 +37,17 @@ def clean_dir(path: str) -> None:
         logger.error(f"Error occurred while cleaning directory {path}: {str(e)}")
 
 
-def concat_audio(paths: List[str]) -> str:
-    combined_audio = pydub.AudioSegment.empty()  # Create an empty AudioSegment to hold the combined audio
-    if len(paths) < 2:
-        return "List contains only one song"
+def concat_audio(paths: List[str], output_path: str = None) -> str:
+    """Concatenate audio files into one MP3. Works for a single file too."""
+    if not paths:
+        raise ValueError("concat_audio: no audio files given")
+    output_path = os.path.abspath(output_path or TTS_OUTPUT_PATH)
+    combined_audio = pydub.AudioSegment.empty()
     for path in paths:
-        audio_file = pydub.AudioSegment.from_file(path)  # Load each audio file into an AudioSegment
-        combined_audio += audio_file  # Concatenate the audio files sequentially
-
-    combined_audio.export(
-        os.path.abspath(TTS_OUTPUT_PATH), format="mp3"
-    )  # Export the combined audio to MP3
-
-    return os.path.abspath(TTS_OUTPUT_PATH)  # Return the path to the output file
+        combined_audio += pydub.AudioSegment.from_file(path)
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    combined_audio.export(output_path, format="mp3")
+    return output_path
 
 
 def process_music(input_file):
