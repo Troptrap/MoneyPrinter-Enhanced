@@ -379,7 +379,9 @@ def _available_g4f_models():
     g4f.Model.__all__() also lists models mapped to providers that no
     longer exist (e.g. mixtral-8x7b -> Together), which then fail with
     ProviderNotFoundError at generation time. Keep only the models that
-    g4f itself can resolve to a working provider.
+    g4f itself can resolve, excluding those whose providers are all
+    explicitly marked as not working. If the resolver cannot be
+    imported, fall back to the unfiltered list rather than an empty one.
     """
     names = [name for name in g4f.Model.__all__() if name]
     try:
@@ -398,10 +400,17 @@ def _available_g4f_models():
                 continue
         except Exception:
             continue
-        resolved.append(name)
         providers = getattr(provider, "providers", None)
         if not isinstance(providers, (list, tuple)):
             providers = [provider]
+        # Exclude only when every provider is explicitly not working;
+        # a missing "working" attribute (or a provider given as a plain
+        # string) counts as unknown and keeps the model.
+        if providers and all(
+            getattr(item, "working", None) is False for item in providers
+        ):
+            continue
+        resolved.append(name)
         if not providers or not all(
             getattr(item, "needs_auth", False) for item in providers
         ):
