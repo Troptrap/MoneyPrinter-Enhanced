@@ -9,6 +9,7 @@ import gpt
 from video import save_video, generate_subtitles, combine_videos, generate_video
 from utils import clean_dir, concat_audio, process_music
 from paths import (
+    PROJECT_ROOT,
     TEMP_DIR,
     FRONTEND_DIR,
     MEDIA_DIR,
@@ -56,6 +57,13 @@ def ensure_nltk_tokenizer():
 
 
 ensure_nltk_tokenizer()
+
+# Run from the project root no matter where the server was started from.
+# All backend paths are absolute (see paths.py), but srt_equalizer
+# rejects any file outside the current working directory as a "path
+# traversal attempt", which is what broke subtitle generation when the
+# server was started from Backend/ and subtitles lived in ../subtitles.
+os.chdir(PROJECT_ROOT)
 
 
 def disable_endpoint_logs():

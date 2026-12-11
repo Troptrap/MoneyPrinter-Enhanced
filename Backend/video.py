@@ -118,8 +118,13 @@ def generate_subtitles(audio_path: str, sentences: List[str], audio_clips: List[
     """
 
     def equalize_subtitles(srt_path: str, max_chars: int = 10) -> None:
-        # Equalize subtitles
-        srt_equalizer.equalize_srt_file(srt_path, srt_path, max_chars)
+        # Equalize subtitles. Cosmetic only: if it fails (srt_equalizer
+        # rejects paths outside the working directory), keep the
+        # original subtitles instead of losing them altogether.
+        try:
+            srt_equalizer.equalize_srt_file(srt_path, srt_path, max_chars)
+        except Exception as e:
+            print(colored(f"[-] Could not equalize subtitles, keeping original: {e}", "red"))
 
     # Save subtitles
     os.makedirs(SUBTITLES_DIR, exist_ok=True)
