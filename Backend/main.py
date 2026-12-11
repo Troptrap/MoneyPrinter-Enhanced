@@ -1,4 +1,5 @@
 import os
+import sys
 import requests
 import json
 import g4f
@@ -63,6 +64,10 @@ ensure_nltk_tokenizer()
 # rejects any file outside the current working directory as a "path
 # traversal attempt", which is what broke subtitle generation when the
 # server was started from Backend/ and subtitles lived in ../subtitles.
+# Absolutize argv[0] first: Flask's debug reloader restarts the server
+# as "python <argv[0]>", which would look for main.py in the project
+# root after the chdir and fail to find it.
+sys.argv[0] = os.path.abspath(sys.argv[0])
 os.chdir(PROJECT_ROOT)
 
 
