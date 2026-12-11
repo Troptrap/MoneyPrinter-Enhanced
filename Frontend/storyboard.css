@@ -122,11 +122,17 @@ button.small { padding: 5px 9px; font-size: 0.85rem; }
 .alternatives { margin: 6px 0 10px; font-size: 0.9rem; }
 .alternatives button { margin: 2px 4px 2px 0; }
 .candidates {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+	display: flex;
+	flex-wrap: nowrap;
+	overflow-x: auto;
+	overflow-y: hidden;
 	gap: 10px;
 	margin-top: 10px;
+	padding-bottom: 8px;
+	scroll-snap-type: x proximity;
+	-webkit-overflow-scrolling: touch;
 }
+.candidates .candidate { flex: 0 0 180px; scroll-snap-align: start; }
 .candidate {
 	border: 1px solid #d1d5db;
 	border-radius: 8px;
@@ -148,7 +154,16 @@ button.small { padding: 5px 9px; font-size: 0.85rem; }
 	text-overflow: ellipsis;
 }
 .candidate button { width: calc(100% - 16px); margin: 0 8px 8px; }
-.selected-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.selected-list {
+	display: flex;
+	flex-wrap: nowrap;
+	overflow-x: auto;
+	gap: 8px;
+	margin-top: 8px;
+	padding-bottom: 6px;
+	-webkit-overflow-scrolling: touch;
+}
+.selected-item { flex: 0 0 auto; }
 .selected-item {
 	display: flex;
 	align-items: center;

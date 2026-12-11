@@ -211,6 +211,8 @@ async function loadProject() {
 	}
 	applySettings();
 	renderScenes();
+	// Scene existente fara selectie: cauta si preselecteaza automat.
+	searchAllScenes();
 }
 
 // ---------- durate si acoperire ----------
@@ -316,18 +318,38 @@ function sceneCard(scene, index) {
 	});
 	const kwInput = document.createElement("input");
 	kwInput.type = "text";
+	kwInput.className = "keyword-input";
+	kwInput.dataset.sceneId = scene.id;
 	kwInput.placeholder = "keyword nou + Enter";
-	kwInput.addEventListener("keydown", (event) => {
-		if (event.key !== "Enter") return;
-		event.preventDefault();
+	kwInput.setAttribute("enterkeyhint", "done");
+	const addKeyword = () => {
 		const value = kwInput.value.trim();
 		if (!value) return;
 		scene.keywords = scene.keywords || [];
-		scene.keywords.push(value);
+		if (!scene.keywords.includes(value)) scene.keywords.push(value);
 		scheduleSave();
 		renderScenes();
+		// Re-randarea recreeaza DOM-ul; readucem focusul in inputul
+		// aceleiasi scene, altfel browserul sare la campul urmator.
+		const fresh = document.querySelector(
+			'.keyword-input[data-scene-id="' + scene.id + '"]'
+		);
+		if (fresh) fresh.focus();
+	};
+	kwInput.addEventListener("keydown", (event) => {
+		if (event.key === "Enter" || event.keyCode === 13) {
+			event.preventDefault();
+			event.stopPropagation();
+			addKeyword();
+		}
 	});
+	const kwAddBtn = document.createElement("button");
+	kwAddBtn.type = "button";
+	kwAddBtn.className = "secondary small";
+	kwAddBtn.textContent = "+ Adaugă";
+	kwAddBtn.addEventListener("click", addKeyword);
 	chips.appendChild(kwInput);
+	chips.appendChild(kwAddBtn);
 	card.appendChild(chips);
 
 	// Seturi alternative de keywords (din regenerari anterioare).
@@ -580,17 +602,19 @@ async function regenerateKeywords(scene, button) {
 async function searchScene(scene, button) {
 	if (!(scene.keywords || []).length) {
 		setStatus("Scena " + scene.id + " nu are keywords. Adaugă sau regenerează.", true);
-		return;
+		return [];
 	}
 	const sources = Array.from(
 		document.querySelectorAll(".media-source:checked")
 	).map((el) => el.value);
 	if (!sources.length) {
 		setStatus("Selectează cel puțin o sursă media.", true);
-		return;
+		return [];
 	}
-	button.disabled = true;
-	button.textContent = "Caut…";
+	if (button) {
+		button.disabled = true;
+		button.textContent = "Caut…";
+	}
 	try {
 		const data = await apiPost("/api/media/search", {
 			keywords: scene.keywords,
@@ -618,12 +642,34 @@ async function searchScene(scene, button) {
 		setStatus(
 			"Scena " + scene.id + ": " + candidates.length + " candidați găsiți."
 		);
+		return candidates;
 	} catch (e) {
 		setStatus("Căutarea a eșuat: " + e.message, true);
+		return [];
 	} finally {
-		button.disabled = false;
-		button.textContent = "Caută clipuri";
+		if (button) {
+			button.disabled = false;
+			button.textContent = "Caută clipuri";
+		}
 	}
+}
+
+// Cauta automat toate scenele fara selectie si preselecteaza primul
+// candidat in fiecare. Secvential, ca sa nu lovim cota API in rafala.
+async function searchAllScenes() {
+	const pending = (project.scenes || []).filter(
+		(scene) => !(scene.selected || []).length && (scene.keywords || []).length
+	);
+	if (!pending.length) return;
+	let done = 0;
+	for (const scene of pending) {
+		done += 1;
+		setStatus(
+			"Caut clipuri și preselectez: scena " + done + "/" + pending.length + "…"
+		);
+		await searchScene(scene, null);
+	}
+	setStatus("Clipuri preselectate pentru " + pending.length + " scene. Corectează unde e cazul.");
 }
 
 // ---------- script si scene ----------
@@ -694,7 +740,8 @@ async function splitScenes(button) {
 				: "(împărțire cu AI)";
 		scheduleSave();
 		renderScenes();
-		setStatus(project.scenes.length + " scene create.");
+		setStatus(project.scenes.length + " scene create. Caut clipuri…");
+		await searchAllScenes();
 	} catch (e) {
 		setStatus("Împărțirea în scene a eșuat: " + e.message, true);
 	} finally {
