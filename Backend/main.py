@@ -154,11 +154,25 @@ def upload_file():
 
 def generate_pexels_video_pairs(data):
     vids = {}
-    for count, video in enumerate(data["videos"]):
-        big_url = f"https://www.pexels.com/video/{video['id']}/download/"
-        small_url = video["video_files"][0]["link"]
-        thumb = video["video_pictures"][0]["picture"]
-        vids[count] = {"big_url": big_url, "small_url": small_url, "thumb": thumb}
+    for video in data.get("videos", []):
+        video_files = video.get("video_files", [])
+        # Download link: the HD variant, whatever its resolution. The old
+        # https://www.pexels.com/video/<id>/download/ trick no longer works.
+        hd_file = next(
+            (
+                video_file
+                for video_file in video_files
+                if video_file.get("quality") == "hd" and video_file.get("link")
+            ),
+            None,
+        )
+        if hd_file is None:
+            continue
+        big_url = hd_file["link"]
+        small_url = video_files[0].get("link", "")
+        pictures = video.get("video_pictures") or []
+        thumb = pictures[0].get("picture", "") if pictures else ""
+        vids[len(vids)] = {"big_url": big_url, "small_url": small_url, "thumb": thumb}
     return vids
 
 
@@ -359,10 +373,45 @@ def generate_sample():
     return jsonify("Sample generated")
 
 
+def _available_g4f_models():
+    """Model names whose provider actually resolves in the installed g4f.
+
+    g4f.Model.__all__() also lists models mapped to providers that no
+    longer exist (e.g. mixtral-8x7b -> Together), which then fail with
+    ProviderNotFoundError at generation time. Keep only the models that
+    g4f itself can resolve to a working provider.
+    """
+    names = [name for name in g4f.Model.__all__() if name]
+    try:
+        from g4f.client.service import get_model_and_provider
+    except Exception:
+        return names
+    resolved = []
+    resolved_without_auth = []
+    for name in names:
+        try:
+            _, provider = get_model_and_provider(name, None, logging=False)
+        except TypeError:
+            try:
+                _, provider = get_model_and_provider(name, None)
+            except Exception:
+                continue
+        except Exception:
+            continue
+        resolved.append(name)
+        providers = getattr(provider, "providers", None)
+        if not isinstance(providers, (list, tuple)):
+            providers = [provider]
+        if not providers or not all(
+            getattr(item, "needs_auth", False) for item in providers
+        ):
+            resolved_without_auth.append(name)
+    return resolved_without_auth or resolved
+
+
 @app.route("/g4f-models", methods=["GET"])
 def g4f_models_list():
-    g4fm = g4f.Model.__all__()
-    return jsonify(g4fm)
+    return jsonify(_available_g4f_models())
 
 
 @app.route("/check_messages")
