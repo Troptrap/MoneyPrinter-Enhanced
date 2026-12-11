@@ -26,6 +26,49 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 _gemini_client = genai.Client(api_key=GOOGLE_API_KEY) if GOOGLE_API_KEY else None
 
 
+def _clean_script_text(response: str) -> str:
+    """Remove asterisks, hashes and markdown syntax from an AI response."""
+    response = response.replace("*", "")
+    response = response.replace("#", "")
+    response = re.sub(r"\[.*\]", "", response)
+    response = re.sub(r"\(.*\)", "", response)
+    return response
+
+
+def _parse_json_string_list(response: str, log_original: bool = False) -> List[str]:
+    """Parse an AI response expected to be a JSON list of strings.
+
+    Falls back to extracting a list-like substring with a regex when
+    the direct parse fails. When the regex match cannot be parsed
+    either, returns []. When the direct parse yields a non-list and
+    no regex match is found, the invalid value is returned, as before.
+    """
+    parsed = []
+    try:
+        parsed = json.loads(response)
+        if log_original:
+            print(f"Original response: {parsed}")
+        if not isinstance(parsed, list) or not all(isinstance(term, str) for term in parsed):
+            raise ValueError("Response is not a list of strings.")
+    except (json.JSONDecodeError, ValueError):
+        print(
+            colored(
+                "[*] GPT returned an unformatted response. Attempting to clean...",
+                "yellow",
+            )
+        )
+
+        # Attempt to extract list-like string and convert to list
+        match = re.search(r'\["(?:[^"\\]|\\.)*"(?:,\s*"[^"\\]*")*\]', response)
+        if match:
+            try:
+                parsed = json.loads(match.group())
+            except json.JSONDecodeError:
+                print(colored("[-] Could not parse response.", "red"))
+                return []
+    return parsed
+
+
 def generate_response(prompt: str, ai_model: str, g4f_model: str) -> str:
     """Generate a script for a video, depending on the subject of the video.
 
@@ -135,13 +178,7 @@ def generate_script(
     # Return the generated script
     if response:
         # Clean the script
-        # Remove asterisks, hashes
-        response = response.replace("*", "")
-        response = response.replace("#", "")
-
-        # Remove markdown syntax
-        response = re.sub(r"\[.*\]", "", response)
-        response = re.sub(r"\(.*\)", "", response)
+        response = _clean_script_text(response)
 
         # Split the script into paragraphs
         paragraphs = response.split("\n\n")
@@ -202,29 +239,7 @@ def get_search_terms(video_subject: str, amount: int, script: str, ai_model: str
     response = generate_response(prompt, ai_model, g4f_model)
 
     # Parse response into a list of search terms
-    search_terms = []
-
-    try:
-        search_terms = json.loads(response)
-        if not isinstance(search_terms, list) or not all(isinstance(term, str) for term in search_terms):
-            raise ValueError("Response is not a list of strings.")
-
-    except (json.JSONDecodeError, ValueError):
-        print(
-            colored(
-                "[*] GPT returned an unformatted response. Attempting to clean...",
-                "yellow",
-            )
-        )
-
-        # Attempt to extract list-like string and convert to list
-        match = re.search(r'\["(?:[^"\\]|\\.)*"(?:,\s*"[^"\\]*")*\]', response)
-        if match:
-            try:
-                search_terms = json.loads(match.group())
-            except json.JSONDecodeError:
-                print(colored("[-] Could not parse response.", "red"))
-                return []
+    search_terms = _parse_json_string_list(response)
 
     # Let user know
     print(
@@ -273,29 +288,7 @@ def generate_outline(video_subject: str, amount: int, ai_model: str, g4f_model: 
     response = generate_response(prompt, ai_model, g4f_model)
 
     # Parse response into a list
-    subtopics = []
-
-    try:
-        subtopics = json.loads(response)
-        print(f"Original response: {subtopics}")
-        if not isinstance(subtopics, list) or not all(isinstance(term, str) for term in subtopics):
-            raise ValueError("Response is not a list of strings.")
-    except (json.JSONDecodeError, ValueError):
-        print(
-            colored(
-                "[*] GPT returned an unformatted response. Attempting to clean...",
-                "yellow",
-            )
-        )
-
-        # Attempt to extract list-like string and convert to list
-        match = re.search(r'\["(?:[^"\\]|\\.)*"(?:,\s*"[^"\\]*")*\]', response)
-        if match:
-            try:
-                subtopics = json.loads(match.group())
-            except json.JSONDecodeError:
-                print(colored("[-] Could not parse response.", "red"))
-                return []
+    subtopics = _parse_json_string_list(response, log_original=True)
 
     # Let user know
     print(
@@ -330,13 +323,7 @@ def generate_script_from_outline(
     # Return the generated script
     if response:
         # Clean the script
-        # Remove asterisks, hashes
-        response = response.replace("*", "")
-        response = response.replace("#", "")
-
-        # Remove markdown syntax
-        response = re.sub(r"\[.*\]", "", response)
-        response = re.sub(r"\(.*\)", "", response)
+        response = _clean_script_text(response)
         response = re.sub(r"([0-9]+\.)", "\n\n", response)
 
         # Split the script into paragraphs
@@ -374,15 +361,7 @@ def generate_intro_from_outline(video_subject: str, subtopics: List[str], ai_mod
     # Return the generated script
     if response:
         # Clean the script
-        # Remove asterisks, hashes
-        response = response.replace("*", "")
-        response = response.replace("#", "")
-
-        # Remove markdown syntax
-        response = re.sub(r"\[.*\]", "", response)
-        response = re.sub(r"\(.*\)", "", response)
-
-        return response
+        return _clean_script_text(response)
     else:
         print(colored("[-] GPT returned an empty response.", "red"))
         return None
@@ -406,15 +385,7 @@ def generate_outro_from_outline(video_subject: str, subtopics: List[str], ai_mod
     # Return the generated script
     if response:
         # Clean the script
-        # Remove asterisks, hashes
-        response = response.replace("*", "")
-        response = response.replace("#", "")
-
-        # Remove markdown syntax
-        response = re.sub(r"\[.*\]", "", response)
-        response = re.sub(r"\(.*\)", "", response)
-
-        return response
+        return _clean_script_text(response)
     else:
         print(colored("[-] GPT returned an empty response.", "red"))
         return None

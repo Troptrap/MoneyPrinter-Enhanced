@@ -5,7 +5,6 @@ const microsoftvoice = document.getElementById("microsoftvoice");
 const tiktokvoice = document.getElementById("tiktokvoice");
 const AudioLibrary = document.getElementById("audiolibrary");
 const AudioLibraryTable = document.getElementById("audiolibrarytable");
-const advancedOptionsToggle = document.querySelector("#advancedOptionsToggle");
 const bgSong = document.getElementById("bgSong");
 const PlayerSelector = document.getElementById("songplayer");
 const ArtistSelector = document.getElementById("artist");
@@ -19,7 +18,6 @@ const RandomMoodSelector = document.getElementById("randomMood");
 const RandomGenreSelector = document.getElementById("randomGenre");
 const RandomInstrumentSelector = document.getElementById("randomInstrument");
 
-const ttsdiv = document.getElementById("ttsdiv");
 const sample = document.getElementById("sample");
 const sampleInner = document.getElementById("sample-inner");
 const samplePlayer = document.getElementById("sample-player");
@@ -29,8 +27,6 @@ const textareaElem = document.getElementById("script-text");
 const back = document.getElementById("back-script");
 const forward = document.getElementById("forward-media");
 let currentTTS = "microsoft";
-var lastMessage = "";
-var script = "";
 let sampleShow = false;
 
 function showHideSample() {
@@ -92,13 +88,6 @@ function sampleVoice() {
 		});
 }
 
-function playVoiceover(elem) {
-	player = document.createElement("audio");
-	player.controls = "controls";
-	player.src = "../Frontend/ttsoutput.mp3";
-	elem.appendChild(player);
-}
-
 function getengine(e) {
 	currentTTS = e.id;
 	if (currentTTS == "microsoft") {
@@ -141,117 +130,6 @@ function grabAll(url) {
 		})
 		.then((data) => {
 			return data;
-		});
-}
-
-function checkForMessages() {
-	fetch("/check_messages")
-		.then((response) => response.json())
-		.then((data) => {
-			if (data !== lastMessage) {
-				const msgDiv = document.getElementById("message");
-				const stdOut = document.getElementById("stdout");
-				if (!data.startsWith("Script text")) {
-					msgDiv.innerHTML += data + "<br/>";
-				}
-				if (data.startsWith("Script text:")) {
-					data = data.replace("Script text: ", "");
-					if (data !== script) {
-						script = data;
-						insertScriptText(stdout, script);
-					}
-				}
-				/*	if (data.startsWith("Audio generation")) {
-					playVoiceover(stdOut);
-				} */
-				lastMessage = data;
-			}
-		});
-}
-
-function grabRandomSong() {
-	fetch("/songs").then((response) =>
-		response.json().then((data) => {
-			let songs = Object.keys(data);
-			let randomSong = songs[Math.floor(Math.random() * songs.length)];
-			let song = data[randomSong];
-			let artist = song["artist"];
-			let title = song["title"];
-			let id = song["url"].replace(
-				"http://docs.google.com/uc?export=open&id=",
-				""
-			);
-			fetch("/songs/download/" + id)
-				.then((response) => response.json())
-				.then((data) => {
-					if (data["downloaded"] == "true") {
-						src = data["filename"];
-						bgSong.value = src;
-						PlayerSelector.innerHTML = `<audio controls >
-  <source src=${src}>
-Your browser does not support the audio element.
-</audio>`;
-					}
-				});
-		})
-	);
-}
-
-function querySongs() {
-	let params = {};
-	let randomartist = RandomArtistSelector.checked;
-	if (randomartist == false) {
-		params["artist"] = ArtistSelector.value;
-	}
-	let randomtitle = RandomTitleSelector.checked;
-	if (randomtitle == false) {
-		params["title"] = TitleSelector.value;
-	}
-	let randommood = RandomMoodSelector.checked;
-	if (randommood == false) {
-		params["mood"] = MoodSelector.value;
-	}
-	let randomgenre = RandomGenreSelector.checked;
-	if (randomgenre == false) {
-		params["genre"] = GenreSelector.value;
-	}
-	let randominstrument = RandomInstrumentSelector.checked;
-	if (randominstrument == false) {
-		params["instrument"] = InstrumentSelector.value;
-	}
-
-	let url = new URL("/songs", window.location.href);
-	url.search = new URLSearchParams(params).toString();
-	fetch(url)
-		.then((response) => response.json())
-		.then((data) => {
-			AudioLibraryTable.innerHTML = "";
-			for (let k of Object.keys(data)) {
-				let songelem = document.createElement("tr");
-				songelem.tabIndex = "0";
-
-				let artistelem = document.createElement("td");
-				artistelem.innerText = data[k]["artist"];
-				songelem.appendChild(artistelem);
-				let titleelem = document.createElement("td");
-				titleelem.innerText = data[k]["title"];
-				songelem.appendChild(titleelem);
-				let moodelem = document.createElement("td");
-				moodelem.innerText = data[k]["mood"];
-				songelem.appendChild(moodelem);
-				let genreelem = document.createElement("td");
-				genreelem.innerText = data[k]["genre"];
-				songelem.appendChild(genreelem);
-				let urlelem = document.createElement("input");
-				urlelem.type = "hidden";
-				urlelem.value = data[k]["url"];
-				songelem.appendChild(urlelem);
-
-				AudioLibraryTable.appendChild(songelem);
-			}
-		})
-		.catch((error) => {
-			console.error(error);
 		});
 }
 
@@ -456,50 +334,22 @@ function voiceOptions() {
 		grabAll("/songs/moods").then((moods) => {
 			const moodSelect = document.getElementById("mood");
 			for (let mood of moods) {
-				option = document.createElement("option");
+				const option = document.createElement("option");
 				option.text = mood;
 				option.value = mood;
 				moodSelect.appendChild(option);
 			}
 		});
 
-		RandomArtistSelector.addEventListener("change", () => {
-			if (RandomArtistSelector.checked) {
-				ArtistSelector.classList.add("hidden");
-			} else {
-				ArtistSelector.classList.remove("hidden");
-			}
-		});
-		RandomTitleSelector.addEventListener("change", () => {
-			if (RandomTitleSelector.checked) {
-				TitleSelector.classList.add("hidden");
-			} else {
-				TitleSelector.classList.remove("hidden");
-			}
-		});
-		RandomMoodSelector.addEventListener("change", () => {
-			if (RandomMoodSelector.checked) {
-				MoodSelector.classList.add("hidden");
-			} else {
-				MoodSelector.classList.remove("hidden");
-			}
-		});
-		RandomGenreSelector.addEventListener("change", () => {
-			if (RandomGenreSelector.checked) {
-				GenreSelector.classList.add("hidden");
-			} else {
-				GenreSelector.classList.remove("hidden");
-			}
-		});
-		RandomInstrumentSelector.addEventListener("change", () => {
-			if (RandomInstrumentSelector.checked) {
-				InstrumentSelector.classList.add("hidden");
-			} else {
-				InstrumentSelector.classList.remove("hidden");
-			}
-		});
+		bindRandomToggles([
+			[RandomArtistSelector, ArtistSelector],
+			[RandomTitleSelector, TitleSelector],
+			[RandomMoodSelector, MoodSelector],
+			[RandomGenreSelector, GenreSelector],
+			[RandomInstrumentSelector, InstrumentSelector]
+		]);
 
-		grabRandomSong();
+		grabRandomSong(bgSong, PlayerSelector);
 	});
 }
 
@@ -597,41 +447,29 @@ document.addEventListener("DOMContentLoaded", () => {
 	generateAButton.addEventListener("click", generateVideoAudio);
 	cancelAButton.addEventListener("click", cancelGeneration);
 
+	const songFieldPairs = [
+		["artist", ArtistSelector, RandomArtistSelector],
+		["title", TitleSelector, RandomTitleSelector],
+		["mood", MoodSelector, RandomMoodSelector],
+		["genre", GenreSelector, RandomGenreSelector],
+		["instrument", InstrumentSelector, RandomInstrumentSelector]
+	];
 	AudioLibrary.addEventListener("change", () => {
 		// inside audiolibrary event
-		querySongs();
+		querySongs(songFieldPairs, AudioLibraryTable);
 	});
 	AudioLibraryTable.addEventListener("click", (e) => {
 		let url = e.target.parentNode.querySelector("input").value;
-		let id = url.replace("http://docs.google.com/uc?export=open&id=", "");
-		PlayerSelector.innerHTML = `<div id="fountainG">
-	<div id="fountainG_1" class="fountainG"></div>
-	<div id="fountainG_2" class="fountainG"></div>
-	<div id="fountainG_3" class="fountainG"></div>
-	<div id="fountainG_4" class="fountainG"></div>
-	<div id="fountainG_5" class="fountainG"></div>
-	<div id="fountainG_6" class="fountainG"></div>
-	<div id="fountainG_7" class="fountainG"></div>
-	<div id="fountainG_8" class="fountainG"></div>
-</div>`;
-		fetch("/songs/download/" + id)
-			.then((response) => response.json())
-			.then((data) => {
-				if (data["downloaded"] == "true") {
-					src = data["filename"];
-					PlayerSelector.innerHTML = `<audio controls autoplay>
-  <source src=${src}>
-Your browser does not support the audio element.
-</audio>`;
-				}
-			});
+		let id = extractGoogleDriveId(url);
+		showSongSpinner(PlayerSelector);
+		playDownloadedSong(PlayerSelector, id, true);
 	});
 	useMusicToggle.addEventListener("click", () => {
 		if (useMusicToggle.checked == true) {
 			AudioLibrary.classList.remove("hidden");
 			AudioLibraryTable.classList.remove("hidden");
 			PlayerSelector.classList.remove("hidden");
-			grabRandomSong();
+			grabRandomSong(bgSong, PlayerSelector);
 		} else {
 			AudioLibrary.classList.add("hidden");
 			AudioLibraryTable.classList.add("hidden");

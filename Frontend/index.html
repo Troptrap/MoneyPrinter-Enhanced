@@ -382,7 +382,19 @@
 			</div>
 		</footer>
 
+		<script src="shared.js"></script>
 		<script src="app.js"></script>
 		<script src="https://cdnjs.cloudflare.com/ajax/libs/tarekraafat-autocomplete.js/10.2.7/autoComplete.min.js"></script>
+
+		<button id="modal-open" class="modal-open bg-transparent border border-gray-500 hover:border-indigo-500 text-gray-500 hover:text-indigo-500 font-bold py-2 px-4 rounded-full">Open Full Screen Modal</button>
+
+		<!--Modal-->
+
+		<script>
+			const openmodal = document.getElementById('modal-open');
+			openmodal.addEventListener("click", ()=>{
+				window.open("/mediasearch.html", "_popup");
+			})
+		</script>
 	</body>
 </html>

@@ -11,13 +11,15 @@ from dotenv import load_dotenv
 from datetime import timedelta
 import ffmpeg
 
+from paths import TEMP_DIR, FRONTEND_DIR, SUBTITLES_DIR
+
 
 load_dotenv("../.env")
 
 ASSEMBLY_AI_API_KEY = os.getenv("ASSEMBLY_AI_API_KEY")
 
 
-def save_video(video_url: str, count: int, directory: str = "../temp"):
+def save_video(video_url: str, count: int, directory: str = TEMP_DIR):
     """Saves a video from a given URL and returns the path to the video.
 
     Saves a video from a given URL and returns the path to the video.
@@ -83,8 +85,6 @@ def __generate_subtitles_locally(sentences: List[str], audio_files: List[str]) -
             return "0:00:00,0"
         return str(timedelta(seconds=total_seconds)).rstrip("0").replace(".", ",")
 
-        return str(timedelta(seconds=total_seconds)).rstrip("0").replace(".", ",")
-
     start_time = 0
     subtitles = []
 
@@ -121,7 +121,7 @@ def generate_subtitles(audio_path: str, sentences: List[str], audio_clips: List[
         srt_equalizer.equalize_srt_file(srt_path, srt_path, max_chars)
 
     # Save subtitles
-    subtitles_path = f"../subtitles/{uuid.uuid4()}.srt"
+    subtitles_path = f"{SUBTITLES_DIR}/{uuid.uuid4()}.srt"
 
     if ASSEMBLY_AI_API_KEY is not None and ASSEMBLY_AI_API_KEY != "":
         print(colored("[+] Creating subtitles using AssemblyAI", "blue"))
@@ -144,7 +144,15 @@ def generate_subtitles(audio_path: str, sentences: List[str], audio_clips: List[
     return subtitles_path
 
 
-def resize_to_portrait(video_path, input_duration, idx):
+def resize_to_format(video_path, input_duration, idx, target_ratio, out_width, out_height):
+    """Crop and resize a clip to the given aspect ratio and resolution.
+
+    The two original functions did the same thing with different
+    constants: if the clip is wider than the target ratio, its width
+    is cropped to target_ratio * height; otherwise its height is
+    cropped to width / target_ratio. At exactly the target ratio both
+    branches yield the original dimensions.
+    """
     probe = ffmpeg.probe(video_path)
     video_stream = next(s for s in probe["streams"] if s["codec_type"] == "video")
 
@@ -155,13 +163,12 @@ def resize_to_portrait(video_path, input_duration, idx):
     aspect_ratio = width / height
 
     # Determine cropping and resizing parameters
-    if aspect_ratio < 0.5625:  # Landscape video (wider than tall)
-        new_width = width
-
-        new_height = round(width / 0.5625)  # Maintain aspect ratio for landscape
-    else:  # Portrait video (taller than wide)
+    if aspect_ratio > target_ratio:  # Video is wider than the target ratio
         new_height = height
-        new_width = round(0.5625 * height)  # Maintain aspect ratio for portrait
+        new_width = round(target_ratio * height)  # Maintain aspect ratio
+    else:  # Video is narrower than the target ratio
+        new_width = width
+        new_height = round(width / target_ratio)  # Maintain aspect ratio
 
     # Ensure new dimensions are within valid ranges to avoid errors
     new_width = max(new_width, 1)  # Minimum width of 1 pixel
@@ -176,10 +183,10 @@ def resize_to_portrait(video_path, input_duration, idx):
         .video
         # Remove audio
         .filter("crop", w=new_width, h=new_height, x=x, y=y)  # Crop to the same aspect ratio
-        .filter("scale", 1080, 1920)  # Resize to the same resolution
+        .filter("scale", out_width, out_height)  # Resize to the same resolution
         .filter("fps", fps=30)  # Set fps to 30
         .output(
-            "../temp/" + str(idx) + ".mpg",
+            f"{TEMP_DIR}/{idx}.mpg",
             vcodec="libx264",
             preset="ultrafast",
             format="mp4",
@@ -188,48 +195,12 @@ def resize_to_portrait(video_path, input_duration, idx):
     )
 
 
+def resize_to_portrait(video_path, input_duration, idx):
+    resize_to_format(video_path, input_duration, idx, 0.5625, 1080, 1920)
+
+
 def resize_to_landscape(video_path, input_duration, idx):
-    probe = ffmpeg.probe(video_path)
-    video_stream = next(s for s in probe["streams"] if s["codec_type"] == "video")
-    video_stream = next(s for s in probe["streams"] if s["codec_type"] == "video")
-    width = video_stream["width"]
-    height = video_stream["height"]
-
-    # Calculate aspect ratio
-    aspect_ratio = width / height
-
-    # Determine cropping and resizing parameters
-    if aspect_ratio > 1.7777:  # If the video is wider than 16:9
-        new_height = height
-        new_width = round(height * 1.7777)  # Adjust width to maintain 16:9 aspect ratio
-        new_width = round(height * 1.7777)  # Adjust width to maintain 16:9 aspect ratio
-    else:  # If the video is narrower than 16:9
-        new_width = width
-        new_height = round(width / 1.7777)  # Adjust height to maintain 16:9 aspect ratio
-
-    # Ensure new dimensions are within valid ranges to avoid errors
-    new_width = max(new_width, 1)  # Minimum width of 1 pixel
-    new_height = max(new_height, 1)  # Minimum height of 1 pixel
-
-    # Calculate x and y coordinates for centered cropping
-    x = (width - new_width) // 2
-    y = (height - new_height) // 2
-
-    (
-        ffmpeg.input(video_path, ss=0, t=input_duration)
-        .video
-        # Remove audio
-        .filter("crop", w=new_width, h=new_height, x=x, y=y)  # Crop to the same aspect ratio
-        .filter("scale", 1920, 1080)  # Resize to 1920x1080 for YouTube
-        .filter("fps", fps=30)  # Set fps to 30
-        .output(
-            "../temp/" + str(idx) + ".mpg",
-            vcodec="libx264",
-            preset="ultrafast",
-            format="mp4",
-        )  # Output format changed to mp4
-        .run()
-    )
+    resize_to_format(video_path, input_duration, idx, 1.7777, 1920, 1080)
 
 
 def loop_video(input_file, req_dur):
@@ -274,7 +245,7 @@ def combine_videos(
     print(video_paths)
 
     video_id = "videoseq"
-    combined_video_path = f"../temp/{video_id}.mp4"
+    combined_video_path = f"{TEMP_DIR}/{video_id}.mp4"
 
     # Required duration of each clip
     req_dur = max_duration / len(video_paths)
@@ -325,11 +296,12 @@ def combine_videos(
     print(colored("[+] Merging " + str(idx) + " videos..", "blue"))
 
     input_paths = []
-    for f in os.listdir("../temp"):
+    for f in os.listdir(TEMP_DIR):
         if f.endswith(".mpg"):
-            input_paths.append("../temp/" + f)
-    open("../temp/concat.txt", "w").writelines([("file %s\n" % input_path) for input_path in input_paths])
-    ffmpeg.input("../temp/concat.txt", format="concat", safe=0).output(combined_video_path, c="copy", an=None).run()
+            input_paths.append(f"{TEMP_DIR}/{f}")
+    concat_path = os.path.join(TEMP_DIR, "concat.txt")
+    open(concat_path, "w").writelines([("file %s\n" % input_path) for input_path in input_paths])
+    ffmpeg.input(concat_path, format="concat", safe=0).output(combined_video_path, c="copy", an=None).run()
 
     print(colored("[+] Successfully merged", "green"))
 
@@ -377,10 +349,11 @@ def generate_video(
     )
 
     # Merge the video and audio streams into one output stream
+    output_path = os.path.join(FRONTEND_DIR, "output.mp4")
     output_stream = ffmpeg.output(
         video_stream,
         audio_stream,
-        "../Frontend/output.mp4",
+        output_path,
         vcodec="libx264",
         preset="ultrafast",
     )
@@ -388,4 +361,4 @@ def generate_video(
     # Run the ffmpeg command and generate the output file
     ffmpeg.run(output_stream, overwrite_output=True)
 
-    return "../Frontend/output.mp4"
+    return output_path
