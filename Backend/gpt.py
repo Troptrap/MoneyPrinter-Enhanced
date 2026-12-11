@@ -8,8 +8,10 @@ from dotenv import load_dotenv
 import os
 from google import genai
 
+from paths import ENV_PATH
+
 # Load environment variables
-load_dotenv("../.env")
+load_dotenv(ENV_PATH)
 
 # Set environment variables
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")

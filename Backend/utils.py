@@ -24,7 +24,7 @@ def clean_dir(path: str) -> None:
     """
     try:
         if not os.path.exists(path):
-            os.mkdir(path)
+            os.makedirs(path, exist_ok=True)
             logger.info(f"Created directory: {path}")
 
         for file in os.listdir(path):

@@ -11,10 +11,10 @@ from dotenv import load_dotenv
 from datetime import timedelta
 import ffmpeg
 
-from paths import TEMP_DIR, FRONTEND_DIR, SUBTITLES_DIR
+from paths import TEMP_DIR, FRONTEND_DIR, SUBTITLES_DIR, ENV_PATH
 
 
-load_dotenv("../.env")
+load_dotenv(ENV_PATH)
 
 ASSEMBLY_AI_API_KEY = os.getenv("ASSEMBLY_AI_API_KEY")
 
@@ -32,7 +32,8 @@ def save_video(video_url: str, count: int, directory: str = TEMP_DIR):
         str: The path to the saved video.
     """
     video_id = str(count)
-    video_path = f"{directory}/{video_id}.mp4"
+    os.makedirs(directory, exist_ok=True)
+    video_path = os.path.join(directory, f"{video_id}.mp4")
     with open(video_path, "wb") as f:
         f.write(requests.get(video_url).content)
 
@@ -121,7 +122,8 @@ def generate_subtitles(audio_path: str, sentences: List[str], audio_clips: List[
         srt_equalizer.equalize_srt_file(srt_path, srt_path, max_chars)
 
     # Save subtitles
-    subtitles_path = f"{SUBTITLES_DIR}/{uuid.uuid4()}.srt"
+    os.makedirs(SUBTITLES_DIR, exist_ok=True)
+    subtitles_path = os.path.join(SUBTITLES_DIR, f"{uuid.uuid4()}.srt")
 
     if ASSEMBLY_AI_API_KEY is not None and ASSEMBLY_AI_API_KEY != "":
         print(colored("[+] Creating subtitles using AssemblyAI", "blue"))
@@ -186,7 +188,7 @@ def resize_to_format(video_path, input_duration, idx, target_ratio, out_width, o
         .filter("scale", out_width, out_height)  # Resize to the same resolution
         .filter("fps", fps=30)  # Set fps to 30
         .output(
-            f"{TEMP_DIR}/{idx}.mpg",
+            os.path.join(TEMP_DIR, f"{idx}.mpg"),
             vcodec="libx264",
             preset="ultrafast",
             format="mp4",
@@ -245,7 +247,7 @@ def combine_videos(
     print(video_paths)
 
     video_id = "videoseq"
-    combined_video_path = f"{TEMP_DIR}/{video_id}.mp4"
+    combined_video_path = os.path.join(TEMP_DIR, f"{video_id}.mp4")
 
     # Required duration of each clip
     req_dur = max_duration / len(video_paths)
@@ -298,9 +300,13 @@ def combine_videos(
     input_paths = []
     for f in os.listdir(TEMP_DIR):
         if f.endswith(".mpg"):
-            input_paths.append(f"{TEMP_DIR}/{f}")
+            input_paths.append(os.path.join(TEMP_DIR, f))
     concat_path = os.path.join(TEMP_DIR, "concat.txt")
-    open(concat_path, "w").writelines([("file %s\n" % input_path) for input_path in input_paths])
+    with open(concat_path, "w") as concat_file:
+        concat_file.writelines(
+            "file '%s'\n" % input_path.replace("'", "'\\''")
+            for input_path in input_paths
+        )
     ffmpeg.input(concat_path, format="concat", safe=0).output(combined_video_path, c="copy", an=None).run()
 
     print(colored("[+] Successfully merged", "green"))
@@ -340,13 +346,16 @@ def generate_video(
 
     # Add the subtitles to the video stream using the subtitles filter
     # You can adjust the font, size, color, etc. of the subtitles using the options argument
-    video_stream = video_stream.filter(
-        "subtitles",
-        subtitles_path,
-        **{
-            "force_style": f"FontName=bold_font,FontSize=18,PrimaryColour=&H00FFFF,OutlineColour=&H000000,Outline=1,Alignment={subtitles_position}"
-        },
-    )
+    if subtitles_path and os.path.exists(subtitles_path):
+        video_stream = video_stream.filter(
+            "subtitles",
+            subtitles_path,
+            **{
+                "force_style": f"FontName=bold_font,FontSize=18,PrimaryColour=&H00FFFF,OutlineColour=&H000000,Outline=1,Alignment={subtitles_position}"
+            },
+        )
+    else:
+        print(colored(f"[-] Subtitles file not found, continuing without: {subtitles_path}", "red"))
 
     # Merge the video and audio streams into one output stream
     output_path = os.path.join(FRONTEND_DIR, "output.mp4")

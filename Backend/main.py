@@ -8,7 +8,16 @@ from edgevoice import voices_list, msft_tts
 import gpt
 from video import save_video, generate_subtitles, combine_videos, generate_video
 from utils import clean_dir, concat_audio, process_music
-from paths import TEMP_DIR, FRONTEND_DIR, MEDIA_DIR, SUBTITLES_DIR, MUSIC_DIR
+from paths import (
+    TEMP_DIR,
+    FRONTEND_DIR,
+    MEDIA_DIR,
+    SUBTITLES_DIR,
+    MUSIC_DIR,
+    ENV_PATH,
+    AUDIO_LIBRARY_PATH,
+    CLIENT_SECRETS_PATH,
+)
 from tiktokvoice import tiktok_tts
 from flask_cors import CORS
 from termcolor import colored
@@ -64,7 +73,7 @@ def disable_endpoint_logs():
 
 
 # Load environment variables
-load_dotenv("../.env")
+load_dotenv(ENV_PATH)
 disable_endpoint_logs()
 # Set environment variables
 # change_settings({"IMAGEMAGICK_BINARY": os.getenv("IMAGEMAGICK_BINARY")})
@@ -76,7 +85,7 @@ UNSPLASH_API_KEY = os.getenv("UNSPLASH_ACCESS_KEY")
 app = Flask(__name__, static_folder=FRONTEND_DIR)
 CORS(app)
 
-app.config["UPLOAD_PATH"] = "media"
+app.config["UPLOAD_PATH"] = MEDIA_DIR
 # Constants
 HOST = "127.0.0.1"
 PORT = 8080
@@ -120,7 +129,7 @@ def _media_urls(url, headers, extract):
 
 
 def _load_songs():
-    with open("audiolibrary.json") as f:
+    with open(AUDIO_LIBRARY_PATH) as f:
         return json.load(f)
 
 
@@ -138,15 +147,17 @@ def upload_file():
   files = request.files.getlist('files')
   print(files)
   for uploaded_file in files:
-    print(f"Saving file: {uploaded_file.filename}")
-    if uploaded_file.filename != '':
-        uploaded_file.save(os.path.join(MEDIA_DIR,uploaded_file.filename))
+    filename = os.path.basename(uploaded_file.filename)
+    print(f"Saving file: {filename}")
+    if filename != '':
+        os.makedirs(MEDIA_DIR, exist_ok=True)
+        uploaded_file.save(os.path.join(MEDIA_DIR, filename))
     with open(os.path.join(MEDIA_DIR, "list.json"), "r+") as f:
       try:
         data = json.load(f)  
       except json.JSONDecodeError:
         data = {}  
-      data[uploaded_file.filename] = uploaded_file.filename  
+      data[filename] = filename  
       f.seek(0)  
       json.dump(data, f)
   return jsonify('Uploaded')
@@ -331,7 +342,7 @@ def generate_voiceover():
         subtitles_path = None
         
     if use_music:
-        music_file = os.path.abspath(data["bgSong"])
+        music_file = os.path.join(MUSIC_DIR, os.path.basename(data["bgSong"]))
         print("Processing music File: " + music_file)
         process_music(music_file)
         message_put("Audio generation complete")
@@ -540,11 +551,11 @@ def grabSongs(songid):
 
     fullpath = os.path.normpath(os.path.join(base_path, songfile))
     print(fullpath)
-    if not fullpath.startswith(base_path):
+    if os.path.commonpath([fullpath, base_path]) != base_path:
         raise Exception("not allowed")
 
     if os.path.exists(fullpath):
-        return jsonify({"downloaded": "true", "filename": fullpath})
+        return jsonify({"downloaded": "true", "filename": f"music/{songfile}"})
     else:
         songurl = "http://docs.google.com/uc?export=open&id=" + songid
 
@@ -557,7 +568,7 @@ def grabSongs(songid):
                     if chunk:  # Filter out keep-alive new chunks
                         f.write(chunk)
 
-            return jsonify({"downloaded": "true", "filename": fullpath})
+            return jsonify({"downloaded": "true", "filename": f"music/{songfile}"})
 
         except requests.exceptions.RequestException as err:
             print(f"Error downloading song: {err}")
@@ -823,7 +834,7 @@ def generate():
 
     message_put("Subtitles generated")
     if use_music:
-        music_file = os.path.abspath(data["bgSong"])
+        music_file = os.path.join(MUSIC_DIR, os.path.basename(data["bgSong"]))
         print("Processing music File: " + music_file)
         process_music(music_file)
         message_put("Audio generation complete")
@@ -902,7 +913,7 @@ def generate():
     if automate_youtube_upload:
         # Start Youtube Uploader
         # Check if the CLIENT_SECRETS_FILE exists
-        client_secrets_file = os.path.abspath("./client_secret.json")
+        client_secrets_file = CLIENT_SECRETS_PATH
         SKIP_YT_UPLOAD = False
         if not os.path.exists(client_secrets_file):
             SKIP_YT_UPLOAD = True
@@ -920,7 +931,7 @@ def generate():
             video_category_id = "28"  # Science & Technology
             privacyStatus = "private"  # "public", "private", "unlisted"
             video_metadata = {
-                "video_path": os.path.abspath(os.path.join(TEMP_DIR, final_video_path)),
+                "video_path": os.path.abspath(final_video_path),
                 "title": title,
                 "description": description,
                 "category": video_category_id,
