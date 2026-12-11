@@ -51,7 +51,7 @@ function nextSaveAsObj() {
 		});
 }
 
-nextBtn = document.getElementById("next");
+const nextBtn = document.getElementById("next");
 nextBtn.addEventListener("click", nextSaveAsObj);
 
 function insertScriptText(data) {

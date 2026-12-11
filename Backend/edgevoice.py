@@ -1,5 +1,8 @@
 import edge_tts
 import json
+import os
+
+from paths import FRONTEND_DIR
 
 
 async def voices_list():
@@ -11,7 +14,7 @@ async def voices_list():
         if locale not in obj:
             obj[locale] = []
         obj[locale].append({voice["ShortName"]: voice["ShortName"].replace("Neural", "").replace(locale + "-", "")})
-    with open("../Frontend/microsoft_voices.json", "w", encoding="utf-8") as f:
+    with open(os.path.join(FRONTEND_DIR, "microsoft_voices.json"), "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, indent=4)
 
 

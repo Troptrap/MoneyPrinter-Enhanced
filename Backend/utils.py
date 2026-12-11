@@ -4,6 +4,10 @@ from typing import List
 from termcolor import colored
 import pydub
 
+from paths import FRONTEND_DIR
+
+TTS_OUTPUT_PATH = os.path.join(FRONTEND_DIR, "ttsoutput.mp3")
+
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -42,10 +46,10 @@ def concat_audio(paths: List[str]) -> str:
         combined_audio += audio_file  # Concatenate the audio files sequentially
 
     combined_audio.export(
-        os.path.abspath("../Frontend/ttsoutput.mp3"), format="mp3"
+        os.path.abspath(TTS_OUTPUT_PATH), format="mp3"
     )  # Export the combined audio to MP3
 
-    return os.path.abspath("../Frontend/ttsoutput.mp3")  # Return the path to the output file
+    return os.path.abspath(TTS_OUTPUT_PATH)  # Return the path to the output file
 
 
 def process_music(input_file):
@@ -61,7 +65,7 @@ def process_music(input_file):
     """
 
     #  TTS file
-    tts_file = os.path.join("../Frontend", "ttsoutput.mp3")
+    tts_file = TTS_OUTPUT_PATH
     tts_duration = pydub.AudioSegment.from_mp3(tts_file).duration_seconds
     print("TTS file duration:", tts_duration)
     tts_audio = pydub.AudioSegment.from_mp3(tts_file)
