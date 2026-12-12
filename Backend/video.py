@@ -418,12 +418,35 @@ def _render_segment(clip_path, clip_type, quota, idx, vformat, out_dir):
     new_width, new_height = max(new_width, 1), max(new_height, 1)
     x, y = (width - new_width) // 2, (height - new_height) // 2
 
-    if clip_type == "photo":
-        source = ffmpeg.input(clip_path, loop=1, t=quota, framerate=30)
-    else:
-        # stream_loop repeats short clips; t cuts long ones to the quota.
-        source = ffmpeg.input(clip_path, stream_loop=-1, t=quota)
     out_path = os.path.join(out_dir, f"segment_{idx:04d}.mpg")
+    if clip_type == "photo":
+        # Ken Burns: slow zoom (in on even segments, out on odd) so a
+        # still photo does not sit frozen for the whole scene. Upscale
+        # first; zoompan on a small image jitters.
+        frames = max(1, round(quota * 30))
+        zoom_step = 0.35 / frames
+        if idx % 2 == 0:
+            zoom = f"min(1+{zoom_step:.6f}*on,1.35)"
+        else:
+            zoom = f"max(1.35-{zoom_step:.6f}*on,1)"
+        (
+            ffmpeg.input(clip_path)
+            .video
+            .filter("crop", w=new_width, h=new_height, x=x, y=y)
+            .filter("scale", out_w * 2, out_h * 2)
+            .filter(
+                "zoompan", z=zoom, d=frames,
+                x="iw/2-(iw/zoom/2)", y="ih/2-(ih/zoom/2)",
+                s=f"{out_w}x{out_h}", fps=30,
+            )
+            .output(out_path, vcodec="libx264", preset="ultrafast",
+                    format="mp4", t=quota)
+            .overwrite_output()
+            .run(quiet=True)
+        )
+        return out_path
+    # stream_loop repeats short clips; t cuts long ones to the quota.
+    source = ffmpeg.input(clip_path, stream_loop=-1, t=quota)
     (
         source.video
         .filter("crop", w=new_width, h=new_height, x=x, y=y)

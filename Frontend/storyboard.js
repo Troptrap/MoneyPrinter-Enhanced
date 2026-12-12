@@ -383,8 +383,17 @@ function sceneCard(scene, index) {
 	searchBtn.type = "button";
 	searchBtn.textContent = "Caută clipuri";
 	searchBtn.addEventListener("click", () => searchScene(scene, searchBtn));
+	const photoBtn = document.createElement("button");
+	photoBtn.type = "button";
+	photoBtn.className = "secondary";
+	photoBtn.textContent = "Caută fotografii";
+	photoBtn.title = "Doar foto, dacă video-urile nu se potrivesc";
+	photoBtn.addEventListener("click", () =>
+		searchScene(scene, photoBtn, "photo")
+	);
 	actions.appendChild(regenBtn);
 	actions.appendChild(searchBtn);
+	actions.appendChild(photoBtn);
 	card.appendChild(actions);
 
 	const errors = document.createElement("div");
@@ -599,7 +608,7 @@ async function regenerateKeywords(scene, button) {
 	}
 }
 
-async function searchScene(scene, button) {
+async function searchScene(scene, button, typeOverride) {
 	if (!(scene.keywords || []).length) {
 		setStatus("Scena " + scene.id + " nu are keywords. Adaugă sau regenerează.", true);
 		return [];
@@ -611,6 +620,7 @@ async function searchScene(scene, button) {
 		setStatus("Selectează cel puțin o sursă media.", true);
 		return [];
 	}
+	const buttonLabel = button ? button.textContent : "";
 	if (button) {
 		button.disabled = true;
 		button.textContent = "Caut…";
@@ -619,14 +629,21 @@ async function searchScene(scene, button) {
 		const data = await apiPost("/api/media/search", {
 			keywords: scene.keywords,
 			sources: sources,
-			type: $("media-type").value,
+			type: typeOverride || $("media-type").value,
 			orientation: $("format").value,
 			per_keyword: 8,
 		});
 		const candidates = data.candidates || [];
 		candidatesByScene[scene.id] = candidates;
-		// Preselectie automata la prima cautare, daca selectia e goala.
-		if (!(scene.selected || []).length && candidates.length) {
+		// Preselectie automata daca selectia e goala. La cautare foto
+		// explicita, inlocuieste si selectia automata anterioara (video
+		// nepotrivit), dar nu atinge selectia manuala.
+		const onlyAuto =
+			(scene.selected || []).length === 1 && scene.selected[0].auto;
+		if (
+			candidates.length &&
+			(!(scene.selected || []).length || (typeOverride === "photo" && onlyAuto))
+		) {
 			scene.selected = [toSelected(candidates[0], true)];
 			scheduleSave();
 		}
@@ -649,7 +666,7 @@ async function searchScene(scene, button) {
 	} finally {
 		if (button) {
 			button.disabled = false;
-			button.textContent = "Caută clipuri";
+			button.textContent = buttonLabel;
 		}
 	}
 }
