@@ -16,7 +16,9 @@ from urllib.parse import quote_plus
 import scenes
 
 _cache = {}
+_cache_at = {}
 _cache_path = None
+_cache_lock = threading.Lock()
 _CACHE_TTL = 7 * 24 * 3600
 
 # Per-provider pacing: minimum seconds between requests, so auto-search
@@ -33,6 +35,31 @@ _cooldown_until = {}
 _throttle_lock = threading.Lock()
 
 
+def _parse_cache_key(key):
+    """Disk key -> in-memory tuple, preserving types (int, None).
+
+    Keys are stored as JSON lists. The legacy "|"-joined format turned
+    per_keyword 6 into "6" (and orientation None into "None"), so the
+    loaded key never matched a live lookup and the disk cache never hit
+    after a restart; legacy keys are converted back here.
+    """
+    try:
+        parsed = json.loads(key)
+        if isinstance(parsed, list):
+            return tuple(parsed)
+    except (TypeError, ValueError):
+        pass
+    parts = key.split("|")
+    if len(parts) == 5:
+        if parts[3] == "None":
+            parts[3] = None
+        try:
+            parts[4] = int(parts[4])
+        except ValueError:
+            pass
+    return tuple(parts)
+
+
 def configure_cache(path):
     """Persist search results on disk (7-day TTL) across restarts."""
     global _cache_path
@@ -43,7 +70,9 @@ def configure_cache(path):
         now = time.time()
         for key, entry in stored.items():
             if now - entry.get("at", 0) < _CACHE_TTL:
-                _cache[tuple(key.split("|"))] = entry["candidates"]
+                parsed = _parse_cache_key(key)
+                _cache[parsed] = entry["candidates"]
+                _cache_at[parsed] = entry.get("at", now)
     except Exception:
         pass
 
@@ -51,18 +80,25 @@ def configure_cache(path):
 def _save_cache():
     if not _cache_path:
         return
-    try:
-        os.makedirs(os.path.dirname(_cache_path), exist_ok=True)
-        stored = {
-            "|".join(str(part) for part in key): {
-                "at": time.time(), "candidates": value,
+    # Scenes search in parallel; serialize writes and replace atomically
+    # so a concurrent save cannot truncate the file mid-write. Original
+    # timestamps are kept, otherwise every save would renew the TTL.
+    with _cache_lock:
+        try:
+            os.makedirs(os.path.dirname(_cache_path), exist_ok=True)
+            now = time.time()
+            stored = {
+                json.dumps(list(key)): {
+                    "at": _cache_at.get(key, now), "candidates": value,
+                }
+                for key, value in _cache.items()
             }
-            for key, value in _cache.items()
-        }
-        with open(_cache_path, "w") as f:
-            json.dump(stored, f)
-    except Exception:
-        pass
+            tmp_path = _cache_path + ".tmp"
+            with open(tmp_path, "w") as f:
+                json.dump(stored, f)
+            os.replace(tmp_path, _cache_path)
+        except Exception:
+            pass
 
 
 def _throttle(source):
@@ -379,7 +415,9 @@ def search_archive(keyword, per_keyword, fetch_json):
             metadata = fetch_json(
                 f"https://archive.org/metadata/{identifier}", None
             )
-        except Exception:
+        except Exception as e:
+            if "429" in str(e):
+                raise  # let the caller put the provider in cooldown
             continue
         candidate = normalize_archive_doc(doc, metadata)
         if candidate:
@@ -448,6 +486,7 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
                         errors[source] = str(e)
                     continue
                 _cache[cache_key] = found
+                _cache_at[cache_key] = time.time()
                 _save_cache()
                 candidates.extend(found)
                 continue
@@ -486,6 +525,7 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
                     _vlog(f"{source}: EROARE {e}")
                 continue
             _cache[cache_key] = found
+            _cache_at[cache_key] = time.time()
             _save_cache()
             candidates.extend(found)
     ranked = scenes.rank_candidates(
