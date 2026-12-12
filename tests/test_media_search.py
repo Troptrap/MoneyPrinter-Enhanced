@@ -137,3 +137,41 @@ def test_rate_limit_cooldown_skips_provider():
     assert len(calls) == 1  # rest skipped during cooldown
     assert "rate-limit" in errors["pixabay"]
     media_search._cooldown_until.clear()
+
+
+def test_disk_cache_hits_after_restart(tmp_path=None):
+    import tempfile
+
+    path = os.path.join(
+        str(tmp_path) if tmp_path else tempfile.mkdtemp(), "cache.json"
+    )
+    calls = []
+
+    def fetch(url, headers=None):
+        calls.append(url)
+        return {"hits": [{
+            "id": 1, "duration": 10, "tags": "cat",
+            "videos": {
+                "large": {"url": "https://x/v.mp4", "width": 1080,
+                          "height": 1920},
+                "tiny": {"url": "https://x/t.mp4", "thumbnail": ""},
+            },
+        }]}
+
+    args = dict(
+        keywords=["cat"], sources=["pixabay"], media_type="video",
+        orientation="portrait", per_keyword=6, fetch_json=fetch,
+        keys={"pixabay": "K"},
+    )
+    media_search._cache.clear()
+    media_search._cache_at.clear()
+    media_search.configure_cache(path)
+    media_search.search_media(**args)
+    assert len(calls) == 1
+    # Simulate a restart: only the disk cache survives.
+    media_search._cache.clear()
+    media_search._cache_at.clear()
+    media_search.configure_cache(path)
+    candidates, _ = media_search.search_media(**args)
+    assert len(candidates) == 1
+    assert len(calls) == 1  # served from disk, provider not hit again
