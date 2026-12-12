@@ -60,6 +60,8 @@ function sampleVoice() {
 			? tiktokvoice.value
 			: currentTTS == "microsoft"
 			? microsoftvoice.value
+			: currentTTS == "gemini"
+			? document.getElementById("geminivoice").value
 			: "Oops..error";
 	const data = {
 		script: sampleText,
@@ -95,6 +97,13 @@ function getengine(e) {
 		microsoftvoice.classList.remove("hidden");
 		mslang.classList.remove("hidden");
 		langlist.classList.remove("hidden");
+	}
+	const geminivoice = document.getElementById("geminivoice");
+	if (geminivoice) geminivoice.classList.toggle("hidden", currentTTS != "gemini");
+	if (currentTTS == "gemini") {
+		tiktokvoice.classList.add("hidden");
+		microsoftvoice.classList.add("hidden");
+		mslang.classList.add("hidden");
 	}
 	if (currentTTS == "tiktok") {
 		tiktokvoice.classList.remove("hidden");
@@ -392,6 +401,8 @@ const generateVideoAudio = () => {
 			? tiktokvoice.value
 			: currentTTS == "microsoft"
 			? microsoftvoice.value
+			: currentTTS == "gemini"
+			? document.getElementById("geminivoice").value
 			: "Oops..error";
 	const useMusicToggleState = useMusicToggle.checked;
 	const bgSongValue = bgSong.value;

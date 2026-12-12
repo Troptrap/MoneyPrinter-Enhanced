@@ -56,6 +56,14 @@
 							onclick="getengine(this)" />
 						<span class="eng">Microsoft</span>
 					</label>
+					<label class="radio">
+						<input
+							type="radio"
+							name="TTSengine"
+							id="gemini"
+							onclick="getengine(this)" />
+						<span class="eng">Gemini</span>
+					</label>
 				</div>
 			</form>
 		</div>
@@ -111,6 +119,21 @@
 				id="microsoftvoice"
 				class="border-2 border-blue-300 p-2 rounded-md focus:outline-none focus:border-blue-500">
 				<option value=""></option>
+			</select>
+			<select
+				name="geminivoice"
+				id="geminivoice"
+				class="border-2 border-blue-300 p-2 rounded-md focus:outline-none focus:border-blue-500 hidden">
+				<option value="Aoede">Aoede</option>
+				<option value="Charon">Charon</option>
+				<option value="Fenrir">Fenrir</option>
+				<option value="Kore">Kore</option>
+				<option value="Puck">Puck</option>
+				<option value="Orbit">Orbit</option>
+				<option value="Zephyr">Zephyr</option>
+				<option value="Leda">Leda</option>
+				<option value="Orus">Orus</option>
+				<option value="Schedar">Schedar</option>
 			</select>
 			<div class="flex-grow">
 				<input

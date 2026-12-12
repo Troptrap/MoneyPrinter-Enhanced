@@ -81,10 +81,7 @@ def __generate_subtitles_locally(sentences: List[str], audio_files: List[str]) -
     """
 
     def convert_to_srt_time_format(total_seconds):
-        # Convert total seconds to the SRT time format: HH:MM:SS,mmm
-        if total_seconds == 0:
-            return "0:00:00,0"
-        return str(timedelta(seconds=total_seconds)).rstrip("0").replace(".", ",")
+        return srt_time_format(total_seconds)
 
     start_time = 0
     subtitles = []
@@ -376,3 +373,141 @@ def generate_video(
     ffmpeg.run(output_stream, overwrite_output=True)
 
     return output_path
+
+
+def srt_time_format(total_seconds):
+    """Seconds -> SRT timestamp HH:MM:SS,mmm."""
+    total_ms = int(round(max(0.0, float(total_seconds)) * 1000))
+    hours, rem = divmod(total_ms, 3600000)
+    minutes, rem = divmod(rem, 60000)
+    seconds, ms = divmod(rem, 1000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{ms:03d}"
+
+
+def write_subtitles_from_timings(entries):
+    """Write an SRT file from [(start, end, text), ...] real timings."""
+    os.makedirs(SUBTITLES_DIR, exist_ok=True)
+    subtitles_path = os.path.join(SUBTITLES_DIR, f"{uuid.uuid4()}.srt")
+    blocks = []
+    for i, (start, end, text) in enumerate(entries, start=1):
+        blocks.append(
+            f"{i}\n{srt_time_format(start)} --> {srt_time_format(end)}\n{text}\n"
+        )
+    with open(subtitles_path, "w") as f:
+        f.write("\n".join(blocks))
+    try:
+        srt_equalizer.equalize_srt_file(subtitles_path, subtitles_path, 10)
+    except Exception as e:
+        print(colored(f"[-] Could not equalize subtitles, keeping original: {e}", "red"))
+    return subtitles_path
+
+
+def _render_segment(clip_path, clip_type, quota, idx, vformat, out_dir):
+    """Render one clip/image to exactly quota seconds, cropped/resized."""
+    if vformat == "landscape":
+        target_ratio, out_w, out_h = 1.7777, 1920, 1080
+    else:
+        target_ratio, out_w, out_h = 0.5625, 1080, 1920
+    probe = ffmpeg.probe(clip_path)
+    stream = next(s for s in probe["streams"] if s["codec_type"] == "video")
+    width, height = stream["width"], stream["height"]
+    if width / height > target_ratio:
+        new_height, new_width = height, round(target_ratio * height)
+    else:
+        new_width, new_height = width, round(width / target_ratio)
+    new_width, new_height = max(new_width, 1), max(new_height, 1)
+    x, y = (width - new_width) // 2, (height - new_height) // 2
+
+    out_path = os.path.join(out_dir, f"segment_{idx:04d}.mpg")
+    if clip_type == "photo":
+        # Ken Burns: slow zoom (in on even segments, out on odd) so a
+        # still photo does not sit frozen for the whole scene. Upscale
+        # first; zoompan on a small image jitters. setrange+format
+        # convert JPEG full-range yuvj420p to the limited-range
+        # yuv420p of the video segments this gets concat-copied with
+        # (a bare pix_fmt output option does not convert).
+        frames = max(1, round(quota * 30))
+        zoom_step = 0.35 / frames
+        if idx % 2 == 0:
+            zoom = f"min(1+{zoom_step:.6f}*on,1.35)"
+        else:
+            zoom = f"max(1.35-{zoom_step:.6f}*on,1)"
+        (
+            ffmpeg.input(clip_path)
+            .video
+            .filter("crop", w=new_width, h=new_height, x=x, y=y)
+            .filter("scale", out_w * 2, out_h * 2)
+            .filter(
+                "zoompan", z=zoom, d=frames,
+                x="iw/2-(iw/zoom/2)", y="ih/2-(ih/zoom/2)",
+                s=f"{out_w}x{out_h}", fps=30,
+            )
+            .filter("setrange", "limited")
+            .filter("format", "yuv420p")
+            .output(out_path, vcodec="libx264", preset="ultrafast",
+                    format="mp4", t=quota)
+            .overwrite_output()
+            .run(quiet=True)
+        )
+        return out_path
+    # stream_loop repeats short clips; t cuts long ones to the quota.
+    source = ffmpeg.input(clip_path, stream_loop=-1, t=quota)
+    (
+        source.video
+        .filter("crop", w=new_width, h=new_height, x=x, y=y)
+        .filter("scale", out_w, out_h)
+        .filter("fps", fps=30)
+        .output(out_path, vcodec="libx264", preset="ultrafast", format="mp4")
+        .overwrite_output()
+        .run(quiet=True)
+    )
+    return out_path
+
+
+def combine_scenes(scene_clips, vformat):
+    """Combine selected clips scene by scene at exact scene durations.
+
+    scene_clips: [{"duration": seconds,
+                   "clips": [{"path":..., "type":"video"|"photo",
+                              "duration": seconds}, ...]}, ...]
+    Each scene's clips share its duration proportionally to their own
+    durations (equal split when unknown); see scenes.clip_quotas.
+    Returns the combined video path.
+    """
+    import scenes as _scenes
+
+    out_dir = os.path.join(TEMP_DIR, "scene_segments")
+    os.makedirs(out_dir, exist_ok=True)
+    for old in os.listdir(out_dir):
+        os.remove(os.path.join(out_dir, old))
+
+    segment_paths = []
+    idx = 0
+    for scene in scene_clips:
+        quotas = _scenes.clip_quotas(scene["clips"], scene["duration"])
+        for clip, quota in zip(scene["clips"], quotas):
+            if quota <= 0:
+                continue
+            idx += 1
+            print(colored(f"[+] Scene segment {idx}: {quota:.2f}s from {clip['path']}", "blue"))
+            segment_paths.append(
+                _render_segment(clip["path"], clip.get("type", "video"),
+                                quota, idx, vformat, out_dir)
+            )
+    if not segment_paths:
+        raise ValueError("combine_scenes: no clips to combine")
+
+    combined_video_path = os.path.join(TEMP_DIR, "videoseq.mp4")
+    concat_path = os.path.join(out_dir, "concat.txt")
+    with open(concat_path, "w") as concat_file:
+        concat_file.writelines(
+            "file '%s'\n" % p.replace("'", "'\\''") for p in segment_paths
+        )
+    (
+        ffmpeg.input(concat_path, format="concat", safe=0)
+        .output(combined_video_path, c="copy", an=None)
+        .overwrite_output()
+        .run(quiet=True)
+    )
+    print(colored("[+] Successfully merged scenes", "green"))
+    return combined_video_path
