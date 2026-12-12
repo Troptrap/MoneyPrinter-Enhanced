@@ -90,3 +90,31 @@ def test_archive_search_simulated():
     assert not errors
     assert len(candidates) == 1
     assert candidates[0]["source"] == "archive"
+
+
+def test_both_type_runs_photo_sources():
+    def fetch(url, headers=None):
+        if "unsplash" in url:
+            return {"results": [{
+                "id": "u1", "width": 1080, "height": 1920,
+                "alt_description": "apollo",
+                "urls": {"small": "s", "regular": "r"},
+                "tags": [{"title": "apollo"}],
+            }]}
+        return {"photos": {"photo": [{
+            "id": "f1", "server": "s", "secret": "x", "title": "apollo",
+            "url_m": "m", "url_l": "l", "tags": "apollo",
+        }]}}
+
+    media_search._cache.clear()
+    candidates, errors = media_search.search_media(
+        ["apollo"], ["unsplash", "flickr"], "both", "portrait", 8,
+        fetch_json=fetch, keys={"unsplash": "K", "flickr": "K"},
+    )
+    assert not errors
+    assert {c["source"] for c in candidates} == {"unsplash", "flickr"}
+    _, errors = media_search.search_media(
+        ["apollo"], ["flickr"], "both", "portrait", 8,
+        fetch_json=fetch, keys={},
+    )
+    assert "FLICKR_API_KEY" in errors["flickr"]

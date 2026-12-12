@@ -318,13 +318,36 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
     """
     candidates = []
     errors = {}
+    # "both": video sources give video, photo-only sources (Unsplash,
+    # Flickr) give photos, Pexels/Pixabay give both. Without this the
+    # photo sources silently never run while the UI type is "video".
+    source_types = {
+        "pexels": ["video", "photo"],
+        "pixabay": ["video", "photo"],
+        "unsplash": ["photo"],
+        "flickr": ["photo"],
+        "archive": ["video"],
+    }
+    key_env = {
+        "pexels": "PEXELS_API_KEY",
+        "pixabay": "PIXABAY_API_KEY",
+        "unsplash": "UNSPLASH_ACCESS_KEY",
+        "flickr": "FLICKR_API_KEY",
+    }
     for source in sources or []:
-        for keyword in keywords or []:
+        types = source_types.get(source, [media_type])
+        if media_type in ("video", "photo"):
+            types = [media_type] if media_type in types else []
+            if not types:
+                errors[source] = (
+                    f"{source}: doar {'video' if source == 'archive' else 'foto'}"
+                    f", tipul selectat e {media_type}"
+                )
+                continue
+        for effective_type in types:
+         for keyword in keywords or []:
             if source == "archive":
-                if media_type != "video":
-                    errors[source] = "Archive.org: doar video"
-                    continue
-                cache_key = (source, media_type, keyword, orientation, per_keyword)
+                cache_key = (source, effective_type, keyword, orientation, per_keyword)
                 if cache_key in _cache:
                     candidates.extend(_cache[cache_key])
                     continue
@@ -337,13 +360,15 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
                 candidates.extend(found)
                 continue
             request = _source_request(
-                source, media_type, keyword, orientation, per_keyword, keys
+                source, effective_type, keyword, orientation, per_keyword, keys
             )
             if request is None:
-                errors[source] = "sursă neconfigurată sau tip nesuportat"
+                errors[source] = (
+                    f"lipsește {key_env.get(source, 'cheia API')} din .env"
+                )
                 continue
             url, headers, normalizer = request
-            cache_key = (source, media_type, keyword, orientation, per_keyword)
+            cache_key = (source, effective_type, keyword, orientation, per_keyword)
             if cache_key in _cache:
                 candidates.extend(_cache[cache_key])
                 continue
