@@ -86,6 +86,45 @@ function currentVoice() {
 	return $("voice-microsoft").value.trim();
 }
 
+async function playVoiceSample(button) {
+	const engine = $("tts-engine").value;
+	const voice = currentVoice();
+	if (!voice) {
+		setStatus("Alege mai întâi o voce.", true);
+		return;
+	}
+	const text =
+		$("voice-sample-text").value.trim() ||
+		"Salut! Așa sună vocea aleasă pentru video.";
+	button.disabled = true;
+	setStatus("Generez mostra de voce (" + engine + " / " + voice + ")…");
+	try {
+		await apiPost("/generate-sample", {
+			script: text,
+			voice: voice,
+			ttsengine: engine,
+		});
+		const player = $("voice-sample-player");
+		player.src = "sample.mp3?cb=" + Date.now();
+		player.classList.remove("hidden");
+		await player.play();
+		setStatus("Mostră generată: " + engine + " / " + voice + ".");
+	} catch (error) {
+		setStatus("Mostra de voce a eșuat: " + error.message, true);
+	} finally {
+		button.disabled = false;
+	}
+}
+
+function pauseSeconds() {
+	// Câmp gol sau invalid = implicitul de 1,5s; 0 explicit rămâne 0.
+	const raw = $("pause-seconds").value.trim();
+	if (raw === "") return 1.5;
+	const value = Number(raw);
+	if (Number.isNaN(value)) return 1.5;
+	return Math.min(5, Math.max(0, value));
+}
+
 function collectSettings() {
 	project.subject = $("subject").value;
 	project.script = $("script").value;
@@ -97,7 +136,7 @@ function collectSettings() {
 		use_music: $("use-music").checked,
 		bg_song: $("bg-song").value || null,
 		target_scene_seconds: Number($("target-scene-seconds").value) || 7,
-		pause_seconds: Number($("pause-seconds").value) || 0,
+		pause_seconds: pauseSeconds(),
 		ai_model: $("ai-model").value,
 		g4f_model: $("g4f-model").value || null,
 		target_seconds: Number($("target-seconds").value) || 60,
@@ -826,7 +865,7 @@ async function generateVoiceover(button) {
 		const data = await apiPost("/api/project/voiceover", {
 			voice: currentVoice(),
 			ttsengine: $("tts-engine").value,
-			pause_seconds: Number($("pause-seconds").value) || 0,
+			pause_seconds: pauseSeconds(),
 			use_music: $("use-music").checked,
 			bgSong: $("bg-song").value || null,
 		});
@@ -932,6 +971,9 @@ function bindGlobalControls() {
 		if ($("use-music").checked && !$("bg-song").value) pickRandomSong();
 	});
 	$("random-song").addEventListener("click", pickRandomSong);
+	$("voice-sample").addEventListener("click", (event) =>
+		playVoiceSample(event.currentTarget)
+	);
 	$("generate-script").addEventListener("click", (event) =>
 		generateScript(event.currentTarget)
 	);
