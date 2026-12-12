@@ -129,3 +129,28 @@ def test_enforce_sentence_boundaries_splits_long_scene():
     assert len(result) > 1
     for scene in result:
         assert scene["narration"].rstrip().endswith(".")
+
+
+def test_split_sentences_keeps_abbreviations():
+    assert scenes.split_sentences(
+        "Dr. Popescu a ajuns la laborator. Apoi a pornit motorul."
+    ) == ["Dr. Popescu a ajuns la laborator.", "Apoi a pornit motorul."]
+    assert scenes.split_sentences(
+        "Misiunea a costat aprox. 25 de miliarde. A durat ani."
+    ) == ["Misiunea a costat aprox. 25 de miliarde.", "A durat ani."]
+    assert scenes.split_sentences(
+        "A ajuns pe str. Victoriei nr. 5 dimineața. A intrat."
+    ) == ["A ajuns pe str. Victoriei nr. 5 dimineața.", "A intrat."]
+    assert scenes.split_sentences(
+        "A strigat: „Gata!” Toată lumea a aplaudat."
+    ) == ["A strigat: „Gata!”", "Toată lumea a aplaudat."]
+
+
+def test_enforce_sentence_boundaries_merges_abbreviation_fragment():
+    scenes_in = [
+        scenes.make_scene("Dr.", keywords=["x"]),
+        scenes.make_scene("Popescu a vorbit despre misiune.", keywords=["y"]),
+    ]
+    result = scenes.enforce_sentence_boundaries(scenes_in)
+    assert len(result) == 1
+    assert result[0]["narration"].startswith("Dr. Popescu")

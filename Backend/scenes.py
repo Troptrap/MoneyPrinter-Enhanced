@@ -293,11 +293,50 @@ def default_project():
 
 _SENTENCE_END = re.compile(r"[.!?…][\"'”’)]?\s*$")
 
+# Abbreviations whose period does not end a sentence (RO + EN).
+_ABBREVIATIONS = {
+    "dr", "dra", "dl", "dna", "d-na", "prof", "ing", "nr", "str", "bd",
+    "b-dul", "aprox", "cca", "pag", "cap", "vol", "ed", "fig", "min",
+    "max", "st", "mr", "mrs", "ms", "vs",
+}
+_WORD_PERIOD = re.compile(r"\b([A-Za-zĂÂÎȘȚăâîșț][A-Za-zĂÂÎȘȚăâîșț-]*)\.")
+
+
+def _protect_abbreviations(text):
+    """Hide abbreviation periods from the sentence splitter."""
+    def hide(match):
+        return match.group(0).replace(".", "\u0001")
+
+    text = re.sub(r"\b(?:[A-ZĂÂÎȘȚ]\.){2,}", hide, text)            # U.S.A.
+    text = re.sub(r"\b(?:e\.g|i\.e)\.", hide, text)                 # e.g. / i.e.
+    text = re.sub(r"\b[A-ZĂÂÎȘȚ]\.(?=\s+[A-ZĂÂÎȘȚ])", hide, text)   # A. Popescu
+    return _WORD_PERIOD.sub(
+        lambda m: hide(m) if m.group(1).lower() in _ABBREVIATIONS else m.group(0),
+        text,
+    )
+
 
 def split_sentences(text):
     """Split text into sentences on final punctuation (. ! ? …)."""
-    parts = re.split(r"(?<=[.!?…])\s+(?=[A-ZĂÂÎȘȚ0-9\"“])", (text or "").strip())
-    return [p.strip() for p in parts if p and p.strip()]
+    protected = _protect_abbreviations((text or "").strip())
+    parts = re.split(
+        r"(?:(?<=[.!?…])|(?<=[.!?…][\"”’']))\s+(?=[A-ZĂÂÎȘȚ0-9\"“])",
+        protected,
+    )
+    return [p.replace("\u0001", ".").strip() for p in parts if p and p.strip()]
+
+
+def _ends_sentence(narration):
+    """True when the narration ends a sentence, abbreviations aside."""
+    text = (narration or "").rstrip()
+    match = re.search(
+        r"\b([A-Za-zĂÂÎȘȚăâîșț][A-Za-zĂÂÎȘȚăâîșț-]*)\.[\"'”’)]?$", text
+    )
+    if match and match.group(1).lower() in _ABBREVIATIONS:
+        return False
+    if re.search(r"\b(?:[A-ZĂÂÎȘȚ]\.){2,}[\"'”’)]?$", text):
+        return False
+    return bool(_SENTENCE_END.search(text))
 
 
 def enforce_sentence_boundaries(scenes, target_scene_seconds=DEFAULT_TARGET_SCENE_SECONDS):
@@ -312,7 +351,7 @@ def enforce_sentence_boundaries(scenes, target_scene_seconds=DEFAULT_TARGET_SCEN
         return scenes
     merged = []
     for scene in scenes:
-        if merged and not _SENTENCE_END.search(merged[-1]["narration"]):
+        if merged and not _ends_sentence(merged[-1]["narration"]):
             merged[-1]["narration"] = (
                 merged[-1]["narration"].rstrip() + " " + scene["narration"].lstrip()
             )
