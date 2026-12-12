@@ -422,7 +422,10 @@ def _render_segment(clip_path, clip_type, quota, idx, vformat, out_dir):
     if clip_type == "photo":
         # Ken Burns: slow zoom (in on even segments, out on odd) so a
         # still photo does not sit frozen for the whole scene. Upscale
-        # first; zoompan on a small image jitters.
+        # first; zoompan on a small image jitters. setrange+format
+        # convert JPEG full-range yuvj420p to the limited-range
+        # yuv420p of the video segments this gets concat-copied with
+        # (a bare pix_fmt output option does not convert).
         frames = max(1, round(quota * 30))
         zoom_step = 0.35 / frames
         if idx % 2 == 0:
@@ -439,6 +442,8 @@ def _render_segment(clip_path, clip_type, quota, idx, vformat, out_dir):
                 x="iw/2-(iw/zoom/2)", y="ih/2-(ih/zoom/2)",
                 s=f"{out_w}x{out_h}", fps=30,
             )
+            .filter("setrange", "limited")
+            .filter("format", "yuv420p")
             .output(out_path, vcodec="libx264", preset="ultrafast",
                     format="mp4", t=quota)
             .overwrite_output()

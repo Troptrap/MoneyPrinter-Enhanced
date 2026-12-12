@@ -103,6 +103,12 @@ def test_clip_quotas_sum_to_scene_duration():
     assert quotas[1] > quotas[0]
     equal = scenes.clip_quotas([{"duration": 0}, {}], 9)
     assert equal == [4.5, 4.5]
+    # Photo weighs 4s (frontend coverage), not an equal half.
+    mixed = scenes.clip_quotas(
+        [{"type": "photo", "duration": 0}, {"type": "video", "duration": 10}], 12
+    )
+    assert mixed[0] < 6 < mixed[1]
+    assert abs(sum(mixed) - 12) < 0.01
     assert scenes.clip_quotas([], 9) == []
 
 

@@ -245,7 +245,13 @@ def clip_quotas(selected, scene_duration):
     """
     if not selected or not scene_duration or scene_duration <= 0:
         return []
-    durations = [float(c.get("duration") or 0) for c in selected]
+    # A photo has no duration; weight it as PHOTO_COVERAGE_SECONDS in
+    # storyboard.js (4s) so a mixed photo+video scene does not split
+    # equally and stretch the still over half the scene.
+    durations = [
+        float(c.get("duration") or 0) or (4.0 if c.get("type") == "photo" else 0)
+        for c in selected
+    ]
     if all(d > 0 for d in durations):
         total = sum(durations)
         quotas = [scene_duration * d / total for d in durations]

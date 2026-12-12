@@ -6,11 +6,83 @@ The fetch function and API keys are injected, so tests can run with
 simulated responses and no keys.
 """
 
+import json
+import os
+import re
+import threading
+import time
 from urllib.parse import quote_plus
 
 import scenes
 
 _cache = {}
+_cache_path = None
+_CACHE_TTL = 7 * 24 * 3600
+
+# Per-provider pacing: minimum seconds between requests, so auto-search
+# over many scenes does not burst into 429s (Pixabay: 100 req/min).
+_MIN_INTERVAL = {
+    "pixabay": 0.65,
+    "pexels": 0.35,
+    "unsplash": 0.5,
+    "flickr": 0.5,
+    "archive": 0.5,
+}
+_last_request = {}
+_cooldown_until = {}
+_throttle_lock = threading.Lock()
+
+
+def configure_cache(path):
+    """Persist search results on disk (7-day TTL) across restarts."""
+    global _cache_path
+    _cache_path = path
+    try:
+        with open(path) as f:
+            stored = json.load(f)
+        now = time.time()
+        for key, entry in stored.items():
+            if now - entry.get("at", 0) < _CACHE_TTL:
+                _cache[tuple(key.split("|"))] = entry["candidates"]
+    except Exception:
+        pass
+
+
+def _save_cache():
+    if not _cache_path:
+        return
+    try:
+        os.makedirs(os.path.dirname(_cache_path), exist_ok=True)
+        stored = {
+            "|".join(str(part) for part in key): {
+                "at": time.time(), "candidates": value,
+            }
+            for key, value in _cache.items()
+        }
+        with open(_cache_path, "w") as f:
+            json.dump(stored, f)
+    except Exception:
+        pass
+
+
+def _throttle(source):
+    """Wait until this provider may be called again; False if cooling down."""
+    with _throttle_lock:
+        now = time.time()
+        if _cooldown_until.get(source, 0) > now:
+            return False
+        wait = _last_request.get(source, 0) + _MIN_INTERVAL.get(source, 0.5) - now
+        _last_request[source] = now + max(wait, 0)
+    if wait > 0:
+        time.sleep(wait)
+    return True
+
+
+def _note_rate_limited(source, error):
+    match = re.search(r"retry-after=(\d+)", str(error))
+    cooldown = min(int(match.group(1)) if match else 60, 300)
+    _cooldown_until[source] = time.time() + cooldown
+    return cooldown
 
 
 def _candidate(source, media_type, media_id, thumb, preview_url, download_url,
@@ -289,7 +361,7 @@ def search_archive(keyword, per_keyword, fetch_json):
     url = (
         f"https://archive.org/advancedsearch.php?q={query}"
         "&fl[]=identifier,title,year,licenseurl,downloads"
-        f"&rows={per_keyword}&sort[]=downloads+desc&output=json"
+        f"&rows={min(per_keyword, 4)}&sort[]=downloads+desc&output=json"
     )
     data = fetch_json(url, None)
     docs = (data or {}).get("response", {}).get("docs", [])
@@ -318,6 +390,9 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
     """
     candidates = []
     errors = {}
+    # First two keyword sets are the literal ones; searching all of them
+    # on every provider is what bursts rate limits and slows preselection.
+    keywords = list(keywords or [])[:2]
     # "both": video sources give video, photo-only sources (Unsplash,
     # Flickr) give photos, Pexels/Pixabay give both. Without this the
     # photo sources silently never run while the UI type is "video".
@@ -345,18 +420,26 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
                 )
                 continue
         for effective_type in types:
-         for keyword in keywords or []:
+         for keyword in keywords:
             if source == "archive":
                 cache_key = (source, effective_type, keyword, orientation, per_keyword)
                 if cache_key in _cache:
                     candidates.extend(_cache[cache_key])
                     continue
+                if not _throttle(source):
+                    errors[source] = "Archive.org: pauză după rate-limit"
+                    continue
                 try:
                     found = search_archive(keyword, per_keyword, fetch_json)
                 except Exception as e:
-                    errors[source] = str(e)
+                    if "429" in str(e):
+                        wait = _note_rate_limited(source, e)
+                        errors[source] = f"rate-limit, reîncearcă în {wait}s"
+                    else:
+                        errors[source] = str(e)
                     continue
                 _cache[cache_key] = found
+                _save_cache()
                 candidates.extend(found)
                 continue
             request = _source_request(
@@ -372,12 +455,23 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
             if cache_key in _cache:
                 candidates.extend(_cache[cache_key])
                 continue
+            if not _throttle(source):
+                errors[source] = "pauză după rate-limit (429)"
+                continue
             try:
                 found = normalizer(fetch_json(url, headers))
             except Exception as e:
-                errors[source] = str(e)
+                if "429" in str(e):
+                    wait = _note_rate_limited(source, e)
+                    errors[source] = (
+                        f"rate-limit (429), provider în pauză {wait}s; "
+                        "rezultatele din cache rămân disponibile"
+                    )
+                else:
+                    errors[source] = str(e)
                 continue
             _cache[cache_key] = found
+            _save_cache()
             candidates.extend(found)
     ranked = scenes.rank_candidates(
         candidates, keywords, orientation=orientation,

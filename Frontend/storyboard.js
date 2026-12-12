@@ -97,6 +97,7 @@ function collectSettings() {
 		use_music: $("use-music").checked,
 		bg_song: $("bg-song").value || null,
 		target_scene_seconds: Number($("target-scene-seconds").value) || 7,
+		pause_seconds: Number($("pause-seconds").value) || 0,
 		ai_model: $("ai-model").value,
 		g4f_model: $("g4f-model").value || null,
 		target_seconds: Number($("target-seconds").value) || 60,
@@ -110,6 +111,7 @@ function applySettings() {
 	$("format").value = s.format || "portrait";
 	$("subtitles-position").value = String(s.subtitles_position || "2");
 	$("target-scene-seconds").value = s.target_scene_seconds || 7;
+	$("pause-seconds").value = s.pause_seconds != null ? s.pause_seconds : 1.5;
 	$("target-seconds").value = s.target_seconds || 60;
 	$("ai-model").value = s.ai_model || "g4f";
 	$("tts-engine").value = s.ttsengine || "microsoft";
@@ -631,7 +633,7 @@ async function searchScene(scene, button, typeOverride) {
 			sources: sources,
 			type: typeOverride || $("media-type").value,
 			orientation: $("format").value,
-			per_keyword: 8,
+			per_keyword: 6,
 		});
 		const candidates = data.candidates || [];
 		candidatesByScene[scene.id] = candidates;
@@ -644,7 +646,18 @@ async function searchScene(scene, button, typeOverride) {
 			candidates.length &&
 			(!(scene.selected || []).length || (typeOverride === "photo" && onlyAuto))
 		) {
-			scene.selected = [toSelected(candidates[0], true)];
+			// Fotografiile sunt rezerva pentru cand video-urile nu se
+			// potrivesc: la cautare mixta preselectam primul video, nu
+			// primul candidat (o foto cu taguri bune poate depasi orice
+			// video la scor). Foto preselectata doar la cautare foto
+			// explicita sau cand nu exista niciun video.
+			const wantPhoto =
+				typeOverride === "photo" ||
+				(!typeOverride && $("media-type").value === "photo");
+			const pick = wantPhoto
+				? candidates[0]
+				: candidates.find((c) => c.type === "video") || candidates[0];
+			scene.selected = [toSelected(pick, true)];
 			scheduleSave();
 		}
 		renderScenes();
@@ -672,20 +685,28 @@ async function searchScene(scene, button, typeOverride) {
 }
 
 // Cauta automat toate scenele fara selectie si preselecteaza primul
-// candidat in fiecare. Secvential, ca sa nu lovim cota API in rafala.
+// candidat in fiecare. Trei scene in paralel; ritmul per provider e
+// tinut in backend (throttle + cooldown la 429), deci paralelismul nu
+// mai loveste cota API.
 async function searchAllScenes() {
 	const pending = (project.scenes || []).filter(
 		(scene) => !(scene.selected || []).length && (scene.keywords || []).length
 	);
 	if (!pending.length) return;
 	let done = 0;
-	for (const scene of pending) {
-		done += 1;
-		setStatus(
-			"Caut clipuri și preselectez: scena " + done + "/" + pending.length + "…"
-		);
-		await searchScene(scene, null);
+	let next = 0;
+	async function worker() {
+		while (next < pending.length) {
+			const scene = pending[next];
+			next += 1;
+			await searchScene(scene, null);
+			done += 1;
+			setStatus(
+				"Caut clipuri și preselectez: " + done + "/" + pending.length + " scene…"
+			);
+		}
 	}
+	await Promise.all([worker(), worker(), worker()]);
 	setStatus("Clipuri preselectate pentru " + pending.length + " scene. Corectează unde e cazul.");
 }
 
@@ -805,6 +826,7 @@ async function generateVoiceover(button) {
 		const data = await apiPost("/api/project/voiceover", {
 			voice: currentVoice(),
 			ttsengine: $("tts-engine").value,
+			pause_seconds: Number($("pause-seconds").value) || 0,
 			use_music: $("use-music").checked,
 			bgSong: $("bg-song").value || null,
 		});

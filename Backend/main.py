@@ -152,8 +152,11 @@ def _fetch_media_json(url, headers=None):
             detail = "; ".join(
                 str(e) for e in (data.get("errors") or [data.get("message", "")])
             )
+        retry_after = response.headers.get("Retry-After", "")
         raise RuntimeError(
-            f"HTTP {response.status_code}" + (f": {detail}" if detail else "")
+            f"HTTP {response.status_code}"
+            + (f" retry-after={retry_after}" if retry_after.isdigit() else "")
+            + (f": {detail}" if detail else "")
         )
     return data
 
@@ -1033,6 +1036,7 @@ import media_search as _media_search
 from video import combine_scenes, write_subtitles_from_timings
 
 PROJECT_PATH = os.path.join(TEMP_DIR, "project.json")
+_media_search.configure_cache(os.path.join(TEMP_DIR, "media_cache.json"))
 
 
 def _load_project():
@@ -1139,16 +1143,32 @@ def storyboard_voiceover():
         return jsonify({"error": "Nu există scene. Împarte scriptul în scene întâi."}), 400
     voice = data.get("voice") or "Zephyr"
     ttsengine = data.get("ttsengine") or "gemini"
+    try:
+        pause_seconds = float(data.get("pause_seconds", 1.5))
+    except (TypeError, ValueError):
+        pause_seconds = 1.5
+    pause_seconds = max(0.0, min(pause_seconds, 5.0))
     settings = project.setdefault("settings", {})
-    settings.update({"voice": voice, "ttsengine": ttsengine})
+    settings.update({
+        "voice": voice, "ttsengine": ttsengine,
+        "pause_seconds": pause_seconds,
+    })
 
     audio_dir = os.path.join(TEMP_DIR, "scene_audio")
     os.makedirs(audio_dir, exist_ok=True)
     audio_paths = []
     subtitle_entries = []
     cursor = 0.0
+    # Silence between scenes; background music is mixed over the whole
+    # track afterwards, so it keeps playing through the pauses.
+    silence_path = os.path.join(audio_dir, "silence.mp3")
+    if pause_seconds > 0:
+        pydub.AudioSegment.silent(
+            duration=int(pause_seconds * 1000)
+        ).export(silence_path, format="mp3")
+    narrated = [s for s in project["scenes"] if s.get("narration", "").strip()]
     try:
-        for scene in project["scenes"]:
+        for scene_index, scene in enumerate(narrated):
             narration = scene.get("narration", "").strip()
             if not narration:
                 continue
@@ -1184,13 +1204,20 @@ def storyboard_voiceover():
                     )
                     duration += sentence_duration
                     audio_paths.append(sentence_path)
+            pause_after = (
+                pause_seconds if scene_index < len(narrated) - 1 else 0.0
+            )
             scene["audio"] = {
                 "start": round(cursor, 3),
                 "end": round(cursor + duration, 3),
                 "duration": round(duration, 3),
+                "pause_after": pause_after,
             }
             scene["est_duration"] = round(duration, 2)
             cursor += duration
+            if pause_after > 0:
+                audio_paths.append(silence_path)
+                cursor += pause_after
     except Exception as e:
         return jsonify({"error": f"Generarea vocii a eșuat: {e}"}), 502
 
@@ -1273,7 +1300,9 @@ def storyboard_render():
                     "duration": clip.get("duration") or 0,
                 })
             scene_clips.append({
-                "duration": scene["audio"]["duration"],
+                # Clip runs through the silence after the scene too.
+                "duration": scene["audio"]["duration"]
+                + scene["audio"].get("pause_after", 0),
                 "clips": clips,
             })
         message_put("Combinare scene...")

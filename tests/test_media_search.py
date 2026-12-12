@@ -118,3 +118,22 @@ def test_both_type_runs_photo_sources():
         fetch_json=fetch, keys={},
     )
     assert "FLICKR_API_KEY" in errors["flickr"]
+
+
+def test_rate_limit_cooldown_skips_provider():
+    calls = []
+
+    def fetch(url, headers=None):
+        calls.append(url)
+        raise RuntimeError("HTTP 429 retry-after=30: Too many requests")
+
+    media_search._cache.clear()
+    media_search._cooldown_until.clear()
+    media_search._last_request.clear()
+    _, errors = media_search.search_media(
+        ["apollo", "moon"], ["pixabay"], "both", "portrait", 6,
+        fetch_json=fetch, keys={"pixabay": "K"},
+    )
+    assert len(calls) == 1  # rest skipped during cooldown
+    assert "rate-limit" in errors["pixabay"]
+    media_search._cooldown_until.clear()

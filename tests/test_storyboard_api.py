@@ -164,7 +164,8 @@ def test_voiceover_and_render_end_to_end(client, tmp_path, monkeypatch):
     assert response.status_code == 200, response.get_json()
     project = response.get_json()["project"]
     assert project["scenes"][0]["audio"]["duration"] == pytest.approx(2.0, abs=0.2)
-    assert project["scenes"][1]["audio"]["start"] == pytest.approx(2.0, abs=0.2)
+    assert project["scenes"][0]["audio"]["pause_after"] == 1.5
+    assert project["scenes"][1]["audio"]["start"] == pytest.approx(3.5, abs=0.2)
     assert os.path.exists(project["subtitles_path"])
     with open(project["subtitles_path"]) as f:
         assert "-->" in f.read()
@@ -179,4 +180,4 @@ def test_voiceover_and_render_end_to_end(client, tmp_path, monkeypatch):
          "-of", "csv=p=0", output],
         capture_output=True, text=True, check=True,
     )
-    assert float(probe.stdout.strip()) == pytest.approx(4.0, abs=0.6)
+    assert float(probe.stdout.strip()) == pytest.approx(5.5, abs=0.6)
