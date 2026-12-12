@@ -21,6 +21,7 @@ from paths import (
     CLIENT_SECRETS_PATH,
 )
 from tiktokvoice import tiktok_tts
+import gemini as gemini_live
 from flask_cors import CORS
 from termcolor import colored
 from dotenv import load_dotenv
@@ -110,6 +111,12 @@ message_queue = ["Waiting.."]
 
 def message_put(message):
     message_queue.append(message)
+    print(f"[moneyprinter] {message}", flush=True)
+
+
+def vlog(message):
+    """Verbose terminal log for the storyboard flow."""
+    print(f"[storyboard] {message}", flush=True)
 
 
 def message_get():
@@ -129,11 +136,35 @@ def _synthesize_sentence(sentence, voice, ttsengine, current_tts_path):
             asyncio.run(msft_tts(sentence, voice, current_tts_path))
         except Exception as e:
             raise e
+    elif ttsengine == "gemini":
+        # Gemini Live writes WAV; the rest of the pipeline expects MP3.
+        wav_path = current_tts_path + ".wav"
+        gemini_live.tts_sync(sentence, wav_path, voice)
+        pydub.AudioSegment.from_wav(wav_path).export(
+            current_tts_path, format="mp3"
+        )
+        os.remove(wav_path)
 
 
 def _fetch_media_json(url, headers=None):
-    response = requests.get(url, headers=headers)
-    return response.json()
+    response = requests.get(url, headers=headers, timeout=30)
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if response.status_code >= 400:
+        detail = ""
+        if isinstance(data, dict):
+            detail = "; ".join(
+                str(e) for e in (data.get("errors") or [data.get("message", "")])
+            )
+        retry_after = response.headers.get("Retry-After", "")
+        raise RuntimeError(
+            f"HTTP {response.status_code}"
+            + (f" retry-after={retry_after}" if retry_after.isdigit() else "")
+            + (f": {detail}" if detail else "")
+        )
+    return data
 
 
 def _media_urls(url, headers, extract):
@@ -999,6 +1030,336 @@ def cancel():
     GENERATING = False
 
     return jsonify({"status": "success", "message": "Cancelled video generation."})
+
+
+# --- Storyboard flow (scenes) ----------------------------------------------
+# New flow alongside the legacy automatic one: editable script -> scenes
+# -> storyboard selection -> per-scene voice -> per-scene render.
+# Single source of truth: temp/project.json.
+
+import scenes as _scenes
+import media_search as _media_search
+from video import combine_scenes, write_subtitles_from_timings
+
+PROJECT_PATH = os.path.join(TEMP_DIR, "project.json")
+_media_search.configure_cache(os.path.join(TEMP_DIR, "media_cache.json"))
+
+
+def _load_project():
+    if not os.path.exists(PROJECT_PATH):
+        return None
+    with open(PROJECT_PATH) as f:
+        return json.load(f)
+
+
+def _save_project(project):
+    os.makedirs(TEMP_DIR, exist_ok=True)
+    with open(PROJECT_PATH, "w") as f:
+        json.dump(project, f)
+    return project
+
+
+@app.route("/api/project", methods=["GET"])
+def get_project():
+    project = _load_project()
+    if project is None:
+        return jsonify({"error": "Niciun proiect salvat încă."}), 404
+    return jsonify(project)
+
+
+@app.route("/api/project", methods=["POST"])
+def save_project():
+    project = request.get_json() or {}
+    _save_project(project)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/script/generate", methods=["POST"])
+def storyboard_generate_script():
+    data = request.get_json() or {}
+    vlog(f"Generare script: subiect={data.get('subject')!r} "
+         f"durata={data.get('target_seconds', 60)}s model={data.get('aiModel')}")
+    try:
+        script = gpt.generate_script_text(
+            data.get("subject", ""),
+            int(data.get("target_seconds", 60)),
+            data.get("aiModel"),
+            data.get("g4fmodel"),
+        )
+    except Exception as e:
+        vlog(f"Generare script EȘUATĂ: {e}")
+        return jsonify({"error": str(e)}), 502
+    vlog(f"Script generat: {len(script.split())} cuvinte")
+    return jsonify({"script": script})
+
+
+@app.route("/api/scenes/split", methods=["POST"])
+def storyboard_split_scenes():
+    data = request.get_json() or {}
+    script = (data.get("script") or "").strip()
+    if not script:
+        return jsonify({"error": "Scriptul este gol."}), 400
+    vlog(f"Împărțire în scene: {len(script.split())} cuvinte, "
+         f"model={data.get('aiModel')}, țintă={data.get('target_scene_seconds', 7)}s/scenă")
+    scenes, source = gpt.split_script_into_scenes(
+        script,
+        data.get("aiModel"),
+        data.get("g4fmodel"),
+        int(data.get("target_scene_seconds", _scenes.DEFAULT_TARGET_SCENE_SECONDS)),
+    )
+    vlog(f"Scene create: {len(scenes)} (sursă: {source})")
+    for i, scene in enumerate(scenes, 1):
+        vlog(f"  scena {i}: ~{scene.get('est_duration', 0)}s "
+             f"keywords={scene.get('keywords')} | {scene.get('narration', '')[:70]}")
+    return jsonify({"scenes": scenes, "source": source})
+
+
+@app.route("/api/scenes/keywords", methods=["POST"])
+def storyboard_scene_keywords():
+    data = request.get_json() or {}
+    vlog(f"Regenerare keywords: model={data.get('aiModel')} "
+         f"evită={len(data.get('avoid') or [])} seturi")
+    try:
+        sets = gpt.generate_scene_keywords(
+            data.get("narration", ""),
+            data.get("visual", ""),
+            data.get("avoid") or [],
+            data.get("aiModel"),
+            data.get("g4fmodel"),
+        )
+    except Exception as e:
+        vlog(f"Regenerare keywords EȘUATĂ: {e}")
+        return jsonify({"error": str(e)}), 502
+    vlog(f"Keywords noi: {sets}")
+    return jsonify({"keyword_sets": sets})
+
+
+@app.route("/api/media/search", methods=["POST"])
+def storyboard_media_search():
+    data = request.get_json() or {}
+    vlog(f"Căutare media: keywords={data.get('keywords')} "
+         f"surse={data.get('sources')} tip={data.get('type', 'video')}")
+    candidates, errors = _media_search.search_media(
+        keywords=data.get("keywords") or [],
+        sources=data.get("sources") or ["pexels", "pixabay"],
+        media_type=data.get("type", "video"),
+        orientation=data.get("orientation"),
+        per_keyword=int(data.get("per_keyword", 8)),
+        fetch_json=_fetch_media_json,
+        keys={
+            "pexels": PEXELS_API_KEY,
+            "pixabay": PIXABAY_API_KEY,
+            "unsplash": UNSPLASH_API_KEY,
+            "flickr": FLICKR_API_KEY,
+        },
+        scene_duration=data.get("scene_duration"),
+    )
+    by_source = {}
+    for candidate in candidates:
+        by_source[candidate["source"]] = by_source.get(candidate["source"], 0) + 1
+    vlog(f"Căutare gata: {len(candidates)} candidați {by_source}"
+         + (f" | erori: {errors}" if errors else ""))
+    if candidates:
+        top = candidates[0]
+        vlog(f"  preselectat (primul video): {top['source']} {top['type']} "
+             f"scor={top.get('score')} {top.get('title', '')[:60]}")
+    return jsonify({"candidates": candidates, "errors": errors})
+
+
+@app.route("/api/project/voiceover", methods=["POST"])
+def storyboard_voiceover():
+    data = request.get_json() or {}
+    project = _load_project()
+    if not project or not project.get("scenes"):
+        return jsonify({"error": "Nu există scene. Împarte scriptul în scene întâi."}), 400
+    voice = data.get("voice") or "Zephyr"
+    ttsengine = data.get("ttsengine") or "gemini"
+    try:
+        pause_seconds = float(data.get("pause_seconds", 1.5))
+    except (TypeError, ValueError):
+        pause_seconds = 1.5
+    pause_seconds = max(0.0, min(pause_seconds, 5.0))
+    settings = project.setdefault("settings", {})
+    settings.update({
+        "voice": voice, "ttsengine": ttsengine,
+        "pause_seconds": pause_seconds,
+    })
+
+    audio_dir = os.path.join(TEMP_DIR, "scene_audio")
+    os.makedirs(audio_dir, exist_ok=True)
+    audio_paths = []
+    subtitle_entries = []
+    cursor = 0.0
+    # Silence between scenes; background music is mixed over the whole
+    # track afterwards, so it keeps playing through the pauses.
+    silence_path = os.path.join(audio_dir, "silence.mp3")
+    if pause_seconds > 0:
+        pydub.AudioSegment.silent(
+            duration=int(pause_seconds * 1000)
+        ).export(silence_path, format="mp3")
+    narrated = [s for s in project["scenes"] if s.get("narration", "").strip()]
+    vlog(f"Voce: {len(narrated)} scene, motor={ttsengine}, voce={voice}, "
+         f"pauză între scene={pause_seconds}s, muzică={bool(data.get('use_music'))}")
+    try:
+        for scene_index, scene in enumerate(narrated):
+            narration = scene.get("narration", "").strip()
+            if not narration:
+                continue
+            message_put(f"TTS scenă: {narration[:60]}")
+            if ttsengine == "gemini":
+                # One Live session per scene; sentence timings estimated
+                # proportionally inside the scene.
+                scene_path = os.path.join(audio_dir, f"{scene['id']}.mp3")
+                _synthesize_sentence(narration, voice, ttsengine, scene_path)
+                duration = pydub.AudioSegment.from_mp3(scene_path).duration_seconds
+                sentences = [s for s in sent_tokenize(narration) if s.strip()]
+                total_chars = sum(len(s) for s in sentences) or 1
+                start = cursor
+                for sentence in sentences:
+                    share = duration * len(sentence) / total_chars
+                    subtitle_entries.append((start, start + share, sentence))
+                    start += share
+                audio_paths.append(scene_path)
+            else:
+                duration = 0.0
+                sentences = [s for s in sent_tokenize(narration) if s.strip()]
+                for i, sentence in enumerate(sentences):
+                    sentence_path = os.path.join(
+                        audio_dir, f"{scene['id']}_{i}.mp3"
+                    )
+                    _synthesize_sentence(sentence, voice, ttsengine, sentence_path)
+                    sentence_duration = pydub.AudioSegment.from_mp3(
+                        sentence_path
+                    ).duration_seconds
+                    subtitle_entries.append(
+                        (cursor + duration, cursor + duration + sentence_duration,
+                         sentence)
+                    )
+                    duration += sentence_duration
+                    audio_paths.append(sentence_path)
+            pause_after = (
+                pause_seconds if scene_index < len(narrated) - 1 else 0.0
+            )
+            scene["audio"] = {
+                "start": round(cursor, 3),
+                "end": round(cursor + duration, 3),
+                "duration": round(duration, 3),
+                "pause_after": pause_after,
+            }
+            scene["est_duration"] = round(duration, 2)
+            vlog(f"  scena {scene_index + 1}/{len(narrated)}: {duration:.2f}s"
+                 f" + pauză {pause_after}s")
+            cursor += duration
+            if pause_after > 0:
+                audio_paths.append(silence_path)
+                cursor += pause_after
+    except Exception as e:
+        vlog(f"Generare voce EȘUATĂ: {e}")
+        return jsonify({"error": f"Generarea vocii a eșuat: {e}"}), 502
+
+    if not audio_paths:
+        return jsonify({"error": "Nicio scenă cu narațiune."}), 400
+    tts_path = concat_audio(audio_paths)
+    subtitles_path = write_subtitles_from_timings(subtitle_entries)
+    project["audio_path"] = tts_path
+    project["subtitles_path"] = subtitles_path
+
+    if data.get("use_music") and data.get("bgSong"):
+        music_file = os.path.join(MUSIC_DIR, os.path.basename(data["bgSong"]))
+        if os.path.exists(music_file):
+            message_put("Mixare muzică de fundal...")
+            process_music(music_file)
+        settings.update({"use_music": True, "bg_song": data["bgSong"]})
+
+    _save_project(project)
+    message_put("Voce generată")
+    return jsonify({"ok": True, "project": project})
+
+
+def _download_selected_clip(clip):
+    """Download a selected clip deterministically into media/ (cached)."""
+    if clip.get("local_path") and os.path.exists(clip["local_path"]):
+        return clip["local_path"]
+    url = clip.get("download_url") or clip.get("preview_url")
+    if not url:
+        raise ValueError("Clipul selectat nu are URL de descărcare.")
+    ext = os.path.splitext(url.split("?")[0])[1].lower()
+    if ext not in (".mp4", ".mov", ".webm", ".jpg", ".jpeg", ".png", ".webp"):
+        ext = ".mp4" if clip.get("type") == "video" else ".jpg"
+    filename = f"{clip.get('source', 'clip')}_{clip.get('id', uuid.uuid4().hex)}{ext}"
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    local_path = os.path.join(MEDIA_DIR, filename)
+    if not os.path.exists(local_path):
+        message_put(f"Descărcare clip {filename}...")
+        with requests.get(url, stream=True, timeout=120) as response:
+            response.raise_for_status()
+            with open(local_path, "wb") as f:
+                for chunk in response.iter_content(65536):
+                    f.write(chunk)
+    clip["local_path"] = local_path
+    return local_path
+
+
+@app.route("/api/project/render", methods=["POST"])
+def storyboard_render():
+    data = request.get_json() or {}
+    project = _load_project()
+    if not project or not project.get("scenes"):
+        return jsonify({"error": "Nu există scene de randat."}), 400
+    settings = project.setdefault("settings", {})
+    vformat = data.get("format") or settings.get("format", "portrait")
+    subtitles_position = str(
+        data.get("subtitles_position") or settings.get("subtitles_position", "2")
+    )
+    settings.update({"format": vformat, "subtitles_position": subtitles_position})
+
+    problems = []
+    for scene in project["scenes"]:
+        if not scene.get("selected"):
+            problems.append(scene["id"])
+        elif not scene.get("audio"):
+            problems.append(scene["id"])
+    if problems:
+        return jsonify({
+            "error": "Scene fără clip selectat sau fără voce generată.",
+            "scenes": problems,
+        }), 400
+
+    try:
+        scene_clips = []
+        for scene in project["scenes"]:
+            clips = []
+            for clip in scene["selected"]:
+                clips.append({
+                    "path": _download_selected_clip(clip),
+                    "type": clip.get("type", "video"),
+                    "duration": clip.get("duration") or 0,
+                })
+            scene_clips.append({
+                # Clip runs through the silence after the scene too.
+                "duration": scene["audio"]["duration"]
+                + scene["audio"].get("pause_after", 0),
+                "clips": clips,
+            })
+        vlog(f"Randare: {len(scene_clips)} scene, format={vformat}, "
+             f"durată totală={sum(s['duration'] for s in scene_clips):.2f}s")
+        message_put("Combinare scene...")
+        combined_path = combine_scenes(scene_clips, vformat)
+        message_put("Generare video final...")
+        output_path = generate_video(
+            combined_path,
+            project.get("audio_path") or os.path.join(FRONTEND_DIR, "ttsoutput.mp3"),
+            project.get("subtitles_path"),
+            subtitles_position,
+        )
+    except Exception as e:
+        vlog(f"Randare EȘUATĂ: {e}")
+        return jsonify({"error": f"Randarea a eșuat: {e}"}), 502
+
+    project["output_path"] = output_path
+    _save_project(project)
+    message_put("Video generat")
+    return jsonify({"ok": True, "output_url": "output.mp4"})
 
 
 if __name__ == "__main__":

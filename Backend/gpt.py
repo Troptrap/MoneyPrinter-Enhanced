@@ -9,6 +9,7 @@ import os
 from google import genai
 
 from paths import ENV_PATH
+import gemini as gemini_live
 
 # Load environment variables
 load_dotenv(ENV_PATH)
@@ -109,6 +110,10 @@ def generate_response(prompt: str, ai_model: str, g4f_model: str) -> str:
             model=GEMINI_MODEL, contents=prompt
         )
         response = response_model.text
+
+    elif ai_model == "gemini-live":
+        # Live API: text comes back as transcription of the spoken reply.
+        response = gemini_live.generate_text_sync(prompt)
 
     else:
         raise ValueError("Invalid AI model selected.")
@@ -431,3 +436,115 @@ def generate_metadata(video_subject: str, script: str, ai_model: str, g4f_model)
     keywords = get_search_terms(video_subject, 6, script, ai_model, g4f_model)
 
     return title, description, keywords
+
+
+# --- Scene/storyboard flow -------------------------------------------------
+# Script first (editable free text), then a separate AI step splits it
+# into scenes. Every AI step has a deterministic fallback in scenes.py.
+
+import scenes as _scenes
+
+
+def generate_script_text(video_subject, target_seconds, ai_model, g4f_model):
+    """Generate a full script for a target duration, in one AI call."""
+    target_words = max(30, int(target_seconds * _scenes.WORDS_PER_SECOND))
+    prompt = f"""
+Write a voiceover script for a short video about: {video_subject}
+
+Requirements:
+- About {target_words} words (roughly {target_seconds} seconds spoken).
+- One coherent text with a strong opening hook and a clear ending.
+- Short, speakable sentences. No headings, no bullet points, no stage
+  directions, no markdown.
+- Return only the script text.
+"""
+    response = generate_response(prompt, ai_model, g4f_model)
+    return _clean_script_text(response or "").strip()
+
+
+def split_script_into_scenes(script, ai_model, g4f_model,
+                             target_scene_seconds=_scenes.DEFAULT_TARGET_SCENE_SECONDS):
+    """Split a script into scenes. Returns (scenes, source).
+
+    source is "ai" when the AI response validated, "fallback" when the
+    deterministic splitter was used (AI unavailable, broken JSON, or
+    narration rewritten/omitted).
+    """
+    target_words = max(5, int(target_scene_seconds * _scenes.WORDS_PER_SECOND))
+    prompt = f"""
+Split the following voiceover script into scenes for a stock-footage video.
+
+A scene is one visual idea, about {target_scene_seconds} seconds of speech
+(roughly {target_words} words), but split where the picture would change,
+not mechanically.
+
+Rules:
+- "narration" must be exact consecutive chunks of the script, in order.
+  Do not rewrite, omit, add or reorder any words.
+- Every scene must start and end on a sentence boundary: split only
+  after the final punctuation of a sentence (. ! ?), never mid-sentence.
+- "visual" is a concrete, filmable description in English: who does what,
+  where. No abstract concepts.
+- "keywords" is a list of 2-4 short English stock-video search queries
+  derived from the visual description, most specific first.
+- Return ONLY a JSON object, no other text:
+  {{"scenes": [{{"narration": "...", "visual": "...", "keywords": ["...", "..."]}}]}}
+
+Script:
+{script}
+"""
+    try:
+        response = generate_response(prompt, ai_model, g4f_model)
+    except Exception as e:
+        print(colored(f"[-] Scene split AI failed, using fallback: {e}", "red"))
+        return _scenes.fallback_split(script, target_scene_seconds), "fallback"
+
+    parsed = _scenes.parse_scenes_response(response, script)
+    if parsed is not None:
+        return parsed, "ai"
+
+    # One repair attempt, then deterministic fallback.
+    print(colored("[*] Scene split response invalid, asking for repair...", "yellow"))
+    try:
+        repair_prompt = (
+            "The following response was supposed to be ONLY a JSON object "
+            '{"scenes": [{"narration": "...", "visual": "...", '
+            '"keywords": ["..."]}]} splitting the script into scenes with '
+            "exact narration chunks. Fix it and return only valid JSON.\n\n"
+            f"Script:\n{script}\n\nResponse:\n{response}"
+        )
+        repaired = generate_response(repair_prompt, ai_model, g4f_model)
+        parsed = _scenes.parse_scenes_response(repaired, script)
+        if parsed is not None:
+            return parsed, "ai"
+    except Exception as e:
+        print(colored(f"[-] Scene split repair failed: {e}", "red"))
+    return _scenes.fallback_split(script, target_scene_seconds), "fallback"
+
+
+def generate_scene_keywords(narration, visual, avoid, ai_model, g4f_model):
+    """Regenerate keyword sets for one scene. Returns list of lists."""
+    avoid_text = ""
+    if avoid:
+        avoid_text = (
+            "\nDo not repeat these already-tried keyword sets: "
+            + json.dumps(avoid)
+        )
+    prompt = f"""
+For one scene of a stock-footage video, propose 3 alternative sets of
+English stock-video search queries:
+1. literal: exactly what is seen;
+2. visual metaphor: a different concrete image expressing the same idea;
+3. broad: wider terms, if the specific ones find nothing.
+
+Each set has 2-4 short queries. Concrete and filmable only, no abstract
+concepts.{avoid_text}
+
+Narration: {narration}
+Visual description: {visual or "(none)"}
+
+Return ONLY a JSON object, no other text:
+{{"keyword_sets": [["...", "..."], ["...", "..."], ["...", "..."]]}}
+"""
+    response = generate_response(prompt, ai_model, g4f_model)
+    return _scenes.parse_keyword_sets(response)

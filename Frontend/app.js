@@ -168,6 +168,8 @@ const generateVideo = () => {
 			? tiktokvoice.value
 			: currentTTS == "microsoft"
 			? microsoftvoice.value
+			: currentTTS == "gemini"
+			? document.getElementById("geminivoice").value
 			: "Oops..error";
 	const paragraphNumberValue = paragraphNumber.value;
 	const youtubeUpload = youtubeToggle.checked;
@@ -239,6 +241,13 @@ function getengine(e) {
 		microsoftvoice.classList.remove("hidden");
 		mslang.classList.remove("hidden");
 		langlist.classList.remove("hidden");
+	}
+	const geminivoice = document.getElementById("geminivoice");
+	if (geminivoice) geminivoice.classList.toggle("hidden", currentTTS != "gemini");
+	if (currentTTS == "gemini") {
+		tiktokvoice.classList.add("hidden");
+		microsoftvoice.classList.add("hidden");
+		mslang.classList.add("hidden");
 	}
 	if (currentTTS == "tiktok") {
 		tiktokvoice.classList.remove("hidden");
