@@ -78,10 +78,15 @@ def _throttle(source):
     return True
 
 
+def _vlog(message):
+    print(f"[media] {message}", flush=True)
+
+
 def _note_rate_limited(source, error):
     match = re.search(r"retry-after=(\d+)", str(error))
     cooldown = min(int(match.group(1)) if match else 60, 300)
     _cooldown_until[source] = time.time() + cooldown
+    _vlog(f"{source}: 429 rate-limit, pauză {cooldown}s")
     return cooldown
 
 
@@ -424,13 +429,17 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
             if source == "archive":
                 cache_key = (source, effective_type, keyword, orientation, per_keyword)
                 if cache_key in _cache:
+                    _vlog(f"{source} '{keyword}': din cache "
+                          f"({len(_cache[cache_key])} candidați)")
                     candidates.extend(_cache[cache_key])
                     continue
                 if not _throttle(source):
                     errors[source] = "Archive.org: pauză după rate-limit"
                     continue
+                _vlog(f"archive '{keyword}': caut...")
                 try:
                     found = search_archive(keyword, per_keyword, fetch_json)
+                    _vlog(f"archive '{keyword}': {len(found)} candidați")
                 except Exception as e:
                     if "429" in str(e):
                         wait = _note_rate_limited(source, e)
@@ -453,13 +462,18 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
             url, headers, normalizer = request
             cache_key = (source, effective_type, keyword, orientation, per_keyword)
             if cache_key in _cache:
+                _vlog(f"{source}/{effective_type} '{keyword}': din cache "
+                      f"({len(_cache[cache_key])} candidați)")
                 candidates.extend(_cache[cache_key])
                 continue
             if not _throttle(source):
                 errors[source] = "pauză după rate-limit (429)"
                 continue
+            _vlog(f"{source}/{effective_type} '{keyword}': caut...")
             try:
                 found = normalizer(fetch_json(url, headers))
+                _vlog(f"{source}/{effective_type} '{keyword}': "
+                      f"{len(found)} candidați")
             except Exception as e:
                 if "429" in str(e):
                     wait = _note_rate_limited(source, e)
@@ -469,6 +483,7 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
                     )
                 else:
                     errors[source] = str(e)
+                    _vlog(f"{source}: EROARE {e}")
                 continue
             _cache[cache_key] = found
             _save_cache()

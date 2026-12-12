@@ -111,6 +111,12 @@ message_queue = ["Waiting.."]
 
 def message_put(message):
     message_queue.append(message)
+    print(f"[moneyprinter] {message}", flush=True)
+
+
+def vlog(message):
+    """Verbose terminal log for the storyboard flow."""
+    print(f"[storyboard] {message}", flush=True)
 
 
 def message_get():
@@ -1071,6 +1077,8 @@ def save_project():
 @app.route("/api/script/generate", methods=["POST"])
 def storyboard_generate_script():
     data = request.get_json() or {}
+    vlog(f"Generare script: subiect={data.get('subject')!r} "
+         f"durata={data.get('target_seconds', 60)}s model={data.get('aiModel')}")
     try:
         script = gpt.generate_script_text(
             data.get("subject", ""),
@@ -1079,7 +1087,9 @@ def storyboard_generate_script():
             data.get("g4fmodel"),
         )
     except Exception as e:
+        vlog(f"Generare script EȘUATĂ: {e}")
         return jsonify({"error": str(e)}), 502
+    vlog(f"Script generat: {len(script.split())} cuvinte")
     return jsonify({"script": script})
 
 
@@ -1089,18 +1099,26 @@ def storyboard_split_scenes():
     script = (data.get("script") or "").strip()
     if not script:
         return jsonify({"error": "Scriptul este gol."}), 400
+    vlog(f"Împărțire în scene: {len(script.split())} cuvinte, "
+         f"model={data.get('aiModel')}, țintă={data.get('target_scene_seconds', 7)}s/scenă")
     scenes, source = gpt.split_script_into_scenes(
         script,
         data.get("aiModel"),
         data.get("g4fmodel"),
         int(data.get("target_scene_seconds", _scenes.DEFAULT_TARGET_SCENE_SECONDS)),
     )
+    vlog(f"Scene create: {len(scenes)} (sursă: {source})")
+    for i, scene in enumerate(scenes, 1):
+        vlog(f"  scena {i}: ~{scene.get('est_duration', 0)}s "
+             f"keywords={scene.get('keywords')} | {scene.get('narration', '')[:70]}")
     return jsonify({"scenes": scenes, "source": source})
 
 
 @app.route("/api/scenes/keywords", methods=["POST"])
 def storyboard_scene_keywords():
     data = request.get_json() or {}
+    vlog(f"Regenerare keywords: model={data.get('aiModel')} "
+         f"evită={len(data.get('avoid') or [])} seturi")
     try:
         sets = gpt.generate_scene_keywords(
             data.get("narration", ""),
@@ -1110,13 +1128,17 @@ def storyboard_scene_keywords():
             data.get("g4fmodel"),
         )
     except Exception as e:
+        vlog(f"Regenerare keywords EȘUATĂ: {e}")
         return jsonify({"error": str(e)}), 502
+    vlog(f"Keywords noi: {sets}")
     return jsonify({"keyword_sets": sets})
 
 
 @app.route("/api/media/search", methods=["POST"])
 def storyboard_media_search():
     data = request.get_json() or {}
+    vlog(f"Căutare media: keywords={data.get('keywords')} "
+         f"surse={data.get('sources')} tip={data.get('type', 'video')}")
     candidates, errors = _media_search.search_media(
         keywords=data.get("keywords") or [],
         sources=data.get("sources") or ["pexels", "pixabay"],
@@ -1132,6 +1154,15 @@ def storyboard_media_search():
         },
         scene_duration=data.get("scene_duration"),
     )
+    by_source = {}
+    for candidate in candidates:
+        by_source[candidate["source"]] = by_source.get(candidate["source"], 0) + 1
+    vlog(f"Căutare gata: {len(candidates)} candidați {by_source}"
+         + (f" | erori: {errors}" if errors else ""))
+    if candidates:
+        top = candidates[0]
+        vlog(f"  preselectat (primul video): {top['source']} {top['type']} "
+             f"scor={top.get('score')} {top.get('title', '')[:60]}")
     return jsonify({"candidates": candidates, "errors": errors})
 
 
@@ -1167,6 +1198,8 @@ def storyboard_voiceover():
             duration=int(pause_seconds * 1000)
         ).export(silence_path, format="mp3")
     narrated = [s for s in project["scenes"] if s.get("narration", "").strip()]
+    vlog(f"Voce: {len(narrated)} scene, motor={ttsengine}, voce={voice}, "
+         f"pauză între scene={pause_seconds}s, muzică={bool(data.get('use_music'))}")
     try:
         for scene_index, scene in enumerate(narrated):
             narration = scene.get("narration", "").strip()
@@ -1214,11 +1247,14 @@ def storyboard_voiceover():
                 "pause_after": pause_after,
             }
             scene["est_duration"] = round(duration, 2)
+            vlog(f"  scena {scene_index + 1}/{len(narrated)}: {duration:.2f}s"
+                 f" + pauză {pause_after}s")
             cursor += duration
             if pause_after > 0:
                 audio_paths.append(silence_path)
                 cursor += pause_after
     except Exception as e:
+        vlog(f"Generare voce EȘUATĂ: {e}")
         return jsonify({"error": f"Generarea vocii a eșuat: {e}"}), 502
 
     if not audio_paths:
@@ -1305,6 +1341,8 @@ def storyboard_render():
                 + scene["audio"].get("pause_after", 0),
                 "clips": clips,
             })
+        vlog(f"Randare: {len(scene_clips)} scene, format={vformat}, "
+             f"durată totală={sum(s['duration'] for s in scene_clips):.2f}s")
         message_put("Combinare scene...")
         combined_path = combine_scenes(scene_clips, vformat)
         message_put("Generare video final...")
@@ -1315,6 +1353,7 @@ def storyboard_render():
             subtitles_position,
         )
     except Exception as e:
+        vlog(f"Randare EȘUATĂ: {e}")
         return jsonify({"error": f"Randarea a eșuat: {e}"}), 502
 
     project["output_path"] = output_path
