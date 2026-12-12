@@ -141,8 +141,21 @@ def _synthesize_sentence(sentence, voice, ttsengine, current_tts_path):
 
 
 def _fetch_media_json(url, headers=None):
-    response = requests.get(url, headers=headers)
-    return response.json()
+    response = requests.get(url, headers=headers, timeout=30)
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if response.status_code >= 400:
+        detail = ""
+        if isinstance(data, dict):
+            detail = "; ".join(
+                str(e) for e in (data.get("errors") or [data.get("message", "")])
+            )
+        raise RuntimeError(
+            f"HTTP {response.status_code}" + (f": {detail}" if detail else "")
+        )
+    return data
 
 
 def _media_urls(url, headers, extract):

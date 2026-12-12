@@ -34,7 +34,11 @@ def test_parse_fenced_json_with_prose():
         ' "keywords": ["laboratory"]}]}'
     ) + "\n```\nHope this helps!"
     result = scenes.parse_scenes_response(response, SCRIPT)
-    assert result is not None and len(result) == 1
+    # One AI scene holding 3 sentences is re-split on sentence boundaries.
+    assert result is not None and len(result) >= 1
+    assert " ".join(s["narration"] for s in result) == SCRIPT
+    for scene in result:
+        assert scene["narration"].rstrip().endswith(".")
 
 
 def test_parse_rejects_rewritten_narration():
@@ -100,3 +104,28 @@ def test_clip_quotas_sum_to_scene_duration():
     equal = scenes.clip_quotas([{"duration": 0}, {}], 9)
     assert equal == [4.5, 4.5]
     assert scenes.clip_quotas([], 9) == []
+
+
+def test_enforce_sentence_boundaries_merges_fragment():
+    scenes_in = [
+        scenes.make_scene("The engineer opened the laboratory door and",
+                          keywords=["lab"]),
+        scenes.make_scene("walked inside slowly. The prototype was running.",
+                          keywords=["prototype"]),
+    ]
+    result = scenes.enforce_sentence_boundaries(scenes_in)
+    assert result[0]["narration"].endswith("walked inside slowly. The prototype was running.")
+    assert "prototype" in result[0]["keywords"]
+
+
+def test_enforce_sentence_boundaries_splits_long_scene():
+    long_text = " ".join(
+        f"Sentence number {i} has quite a few words in it here."
+        for i in range(6)
+    )
+    result = scenes.enforce_sentence_boundaries(
+        [scenes.make_scene(long_text, keywords=["x"])], target_scene_seconds=7
+    )
+    assert len(result) > 1
+    for scene in result:
+        assert scene["narration"].rstrip().endswith(".")

@@ -481,6 +481,8 @@ not mechanically.
 Rules:
 - "narration" must be exact consecutive chunks of the script, in order.
   Do not rewrite, omit, add or reorder any words.
+- Every scene must start and end on a sentence boundary: split only
+  after the final punctuation of a sentence (. ! ?), never mid-sentence.
 - "visual" is a concrete, filmable description in English: who does what,
   where. No abstract concepts.
 - "keywords" is a list of 2-4 short English stock-video search queries

@@ -103,6 +103,8 @@ def normalize_pixabay_photos(data):
 
 
 def normalize_unsplash_photos(data):
+    if isinstance(data, dict) and data.get("errors"):
+        raise ValueError("Unsplash: " + "; ".join(str(e) for e in data["errors"]))
     results = data.get("results", []) if isinstance(data, dict) else data
     return [
         _candidate(
@@ -119,6 +121,8 @@ def normalize_unsplash_photos(data):
 
 
 def normalize_flickr_photos(data):
+    if isinstance(data, dict) and data.get("stat") == "fail":
+        raise ValueError(f"Flickr: {data.get('message', 'eroare API')}")
     candidates = []
     for photo in data.get("photos", {}).get("photo", []):
         base = (
@@ -127,8 +131,13 @@ def normalize_flickr_photos(data):
         )
         candidates.append(_candidate(
             "flickr", "photo", photo.get("id"),
-            f"{base}_m.jpg", f"{base}_b.jpg", f"{base}_b.jpg",
+            photo.get("url_m") or f"{base}_m.jpg",
+            photo.get("url_l") or f"{base}_b.jpg",
+            photo.get("url_l") or photo.get("url_o") or f"{base}_b.jpg",
+            width=photo.get("width_l") or 0,
+            height=photo.get("height_l") or 0,
             title=photo.get("title", ""),
+            tags=(photo.get("tags") or "").split(),
         ))
     return candidates
 
@@ -166,23 +175,139 @@ def _source_request(source, media_type, keyword, orientation, per_keyword, keys)
         )
         return url, None, normalize_pixabay_photos
     if source == "unsplash" and media_type == "photo" and keys.get("unsplash"):
+        # Current Unsplash auth: Authorization: Client-ID header
+        # (client_id query param is legacy), plus Accept-Version.
         url = (
             f"https://api.unsplash.com/search/photos?page=1"
             f"&per_page={per_keyword}&query={term}"
-            f"&client_id={keys['unsplash']}"
         )
-        return url, None, normalize_unsplash_photos
+        if orientation in ("portrait", "landscape"):
+            url += f"&orientation={orientation}"
+        headers = {
+            "Authorization": f"Client-ID {keys['unsplash']}",
+            "Accept-Version": "v1",
+        }
+        return url, headers, normalize_unsplash_photos
     if source == "flickr" and media_type == "photo" and keys.get("flickr"):
-        tags = quote_plus(keyword.replace(" ", ","))
+        # text= full-text search (tags+tag_mode=all was far too strict for
+        # multi-word keywords and returned nothing), relevance sort,
+        # extras for direct URLs/tags. Licenses: CC BY / BY-SA / no known
+        # restrictions / public domain.
         url = (
             "https://api.flickr.com/services/rest/?method=flickr.photos.search"
-            f"&api_key={keys['flickr']}&tags={tags}&tag_mode=all"
-            f"&license=4,5,6,7&per_page={per_keyword}"
-            "&format=json&nojsoncallback=1"
+            f"&api_key={keys['flickr']}&text={term}&sort=relevance"
+            "&media=photos&license=4,5,7,9,10"
+            "&extras=url_m,url_l,tags,license"
+            f"&per_page={per_keyword}&format=json&nojsoncallback=1"
         )
         return url, None, normalize_flickr_photos
     return None
 
+
+
+def _archive_duration(value):
+    """Archive.org file length: seconds, 'MM:SS' or 'HH:MM:SS'."""
+    if not value:
+        return 0
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        pass
+    parts = str(value).split(":")
+    try:
+        seconds = 0.0
+        for part in parts:
+            seconds = seconds * 60 + float(part)
+        return seconds
+    except ValueError:
+        return 0
+
+
+def _pick_archive_mp4(files):
+    """Pick a playable MP4 derivative, preferring moderate size."""
+    mp4s = [
+        f for f in files or []
+        if (f.get("name") or "").lower().endswith(".mp4")
+        and "trailer" not in (f.get("name") or "").lower()
+    ]
+    if not mp4s:
+        return None
+
+    def size(f):
+        try:
+            return int(f.get("size") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    # Prefer derivatives (streamable h.264) under ~300MB, smallest first
+    # above a floor so we do not pick tiny previews.
+    derivatives = [f for f in mp4s if f.get("source") == "derivative"] or mp4s
+    usable = [f for f in derivatives if 0 < size(f) <= 300_000_000] or derivatives
+    usable.sort(key=size)
+    for f in usable:
+        if size(f) >= 1_000_000:
+            return f
+    return usable[0]
+
+
+def normalize_archive_doc(doc, metadata):
+    """One advancedsearch doc + its metadata -> candidate or None."""
+    identifier = doc.get("identifier")
+    if not identifier or not metadata:
+        return None
+    chosen = _pick_archive_mp4(metadata.get("files"))
+    if chosen is None:
+        return None
+    from urllib.parse import quote
+
+    download_url = (
+        f"https://archive.org/download/{quote(identifier)}/"
+        f"{quote(chosen['name'])}"
+    )
+    title = doc.get("title") or identifier
+    if doc.get("year"):
+        title = f"{title} ({doc['year']})"
+    return _candidate(
+        "archive", "video", identifier,
+        f"https://archive.org/services/img/{quote(identifier)}",
+        download_url, download_url,
+        duration=_archive_duration(chosen.get("length")),
+        width=int(chosen.get("width") or 0),
+        height=int(chosen.get("height") or 0),
+        title=title,
+        tags=[doc.get("licenseurl", "")] if doc.get("licenseurl") else [],
+    )
+
+
+def search_archive(keyword, per_keyword, fetch_json):
+    """Archive.org movies: advancedsearch, then metadata per item."""
+    from urllib.parse import quote_plus
+
+    # licenseurl:* keeps only items with a stated license (CC/public
+    # domain), downloads-desc surfaces the usable classics first.
+    query = quote_plus(f"({keyword}) AND mediatype:movies AND licenseurl:*")
+    url = (
+        f"https://archive.org/advancedsearch.php?q={query}"
+        "&fl[]=identifier,title,year,licenseurl,downloads"
+        f"&rows={per_keyword}&sort[]=downloads+desc&output=json"
+    )
+    data = fetch_json(url, None)
+    docs = (data or {}).get("response", {}).get("docs", [])
+    candidates = []
+    for doc in docs:
+        identifier = doc.get("identifier")
+        if not identifier:
+            continue
+        try:
+            metadata = fetch_json(
+                f"https://archive.org/metadata/{identifier}", None
+            )
+        except Exception:
+            continue
+        candidate = normalize_archive_doc(doc, metadata)
+        if candidate:
+            candidates.append(candidate)
+    return candidates
 
 def search_media(keywords, sources, media_type, orientation, per_keyword,
                  fetch_json, keys, scene_duration=None):
@@ -195,6 +320,22 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
     errors = {}
     for source in sources or []:
         for keyword in keywords or []:
+            if source == "archive":
+                if media_type != "video":
+                    errors[source] = "Archive.org: doar video"
+                    continue
+                cache_key = (source, media_type, keyword, orientation, per_keyword)
+                if cache_key in _cache:
+                    candidates.extend(_cache[cache_key])
+                    continue
+                try:
+                    found = search_archive(keyword, per_keyword, fetch_json)
+                except Exception as e:
+                    errors[source] = str(e)
+                    continue
+                _cache[cache_key] = found
+                candidates.extend(found)
+                continue
             request = _source_request(
                 source, media_type, keyword, orientation, per_keyword, keys
             )

@@ -127,7 +127,7 @@ def parse_scenes_response(response, script):
         )
     if coverage(script, scenes) < MIN_COVERAGE:
         return None
-    return scenes
+    return enforce_sentence_boundaries(scenes)
 
 
 def _fallback_keywords(text, limit=3):
@@ -149,7 +149,7 @@ def fallback_split(script, target_scene_seconds=DEFAULT_TARGET_SCENE_SECONDS,
     if not script:
         return []
     if sentence_splitter is None:
-        sentences = re.split(r"(?<=[.!?…])\s+", script)
+        sentences = split_sentences(script)
     else:
         sentences = sentence_splitter(script)
     sentences = [s.strip() for s in sentences if s and s.strip()]
@@ -162,7 +162,7 @@ def fallback_split(script, target_scene_seconds=DEFAULT_TARGET_SCENE_SECONDS,
     current_words = 0
     for sentence in sentences:
         words = len(normalize_words(sentence))
-        if current and current_words + words > target_words:
+        if current and current_words + words > target_words * 1.3:
             text = " ".join(current)
             scenes.append(make_scene(text, keywords=_fallback_keywords(text)))
             current, current_words = [], 0
@@ -289,3 +289,62 @@ def default_project():
         "subtitles_path": None,
         "output_path": None,
     }
+
+
+_SENTENCE_END = re.compile(r"[.!?…][\"'”’)]?\s*$")
+
+
+def split_sentences(text):
+    """Split text into sentences on final punctuation (. ! ? …)."""
+    parts = re.split(r"(?<=[.!?…])\s+(?=[A-ZĂÂÎȘȚ0-9\"“])", (text or "").strip())
+    return [p.strip() for p in parts if p and p.strip()]
+
+
+def enforce_sentence_boundaries(scenes, target_scene_seconds=DEFAULT_TARGET_SCENE_SECONDS):
+    """Make every scene start and end on a sentence boundary.
+
+    AI splits sometimes cut mid-sentence. Fragments that do not end a
+    sentence are merged with the following scene; scenes holding several
+    sentences well past the target duration are split back into
+    sentence groups, inheriting visual/keywords.
+    """
+    if not scenes:
+        return scenes
+    merged = []
+    for scene in scenes:
+        if merged and not _SENTENCE_END.search(merged[-1]["narration"]):
+            merged[-1]["narration"] = (
+                merged[-1]["narration"].rstrip() + " " + scene["narration"].lstrip()
+            )
+            for keyword in scene.get("keywords") or []:
+                if keyword not in merged[-1]["keywords"]:
+                    merged[-1]["keywords"].append(keyword)
+        else:
+            merged.append(dict(scene))
+
+    target_words = max(5, int(target_scene_seconds * WORDS_PER_SECOND))
+    result = []
+    for scene in merged:
+        sentences = split_sentences(scene["narration"])
+        total_words = len(normalize_words(scene["narration"]))
+        if len(sentences) <= 1 or total_words <= target_words * 1.5:
+            scene["est_duration"] = estimate_duration(scene["narration"])
+            result.append(scene)
+            continue
+        current, current_words = [], 0
+        for sentence in sentences:
+            words = len(normalize_words(sentence))
+            if current and current_words + words > target_words * 1.3:
+                result.append(make_scene(
+                    " ".join(current), visual=scene.get("visual", ""),
+                    keywords=list(scene.get("keywords") or []),
+                ))
+                current, current_words = [], 0
+            current.append(sentence)
+            current_words += words
+        if current:
+            result.append(make_scene(
+                " ".join(current), visual=scene.get("visual", ""),
+                keywords=list(scene.get("keywords") or []),
+            ))
+    return result

@@ -1,0 +1,92 @@
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "Backend"))
+
+import media_search
+
+
+def test_unsplash_header_auth_and_error():
+    request = media_search._source_request(
+        "unsplash", "photo", "apollo 11", "portrait", 8,
+        {"unsplash": "KEY"},
+    )
+    url, headers, _ = request
+    assert "client_id" not in url
+    assert headers["Authorization"] == "Client-ID KEY"
+    assert "orientation=portrait" in url
+    try:
+        media_search.normalize_unsplash_photos(
+            {"errors": ["OAuth error: The access token is invalid"]}
+        )
+        raise AssertionError("should have raised")
+    except ValueError as e:
+        assert "OAuth error" in str(e)
+
+
+def test_flickr_text_search_and_error():
+    request = media_search._source_request(
+        "flickr", "photo", "engineer laboratory", None, 8, {"flickr": "KEY"}
+    )
+    url, _, _ = request
+    assert "text=engineer+laboratory" in url
+    assert "tag_mode" not in url
+    assert "extras=url_m,url_l,tags,license" in url
+    try:
+        media_search.normalize_flickr_photos(
+            {"stat": "fail", "message": "Invalid API Key"}
+        )
+        raise AssertionError("should have raised")
+    except ValueError as e:
+        assert "Invalid API Key" in str(e)
+    candidates = media_search.normalize_flickr_photos({"photos": {"photo": [{
+        "id": "1", "server": "srv", "secret": "sec", "title": "Lab",
+        "url_m": "https://example.test/m.jpg",
+        "url_l": "https://example.test/l.jpg",
+        "width_l": 1024, "height_l": 768, "tags": "lab engineer",
+    }]}})
+    assert candidates[0]["download_url"] == "https://example.test/l.jpg"
+    assert candidates[0]["tags"] == ["lab", "engineer"]
+
+
+ARCHIVE_DOC = {
+    "identifier": "apollo11",
+    "title": "Apollo 11",
+    "year": 1969,
+    "licenseurl": "https://creativecommons.org/publicdomain/mark/1.0/",
+}
+ARCHIVE_METADATA = {"files": [
+    {"name": "apollo11_meta.xml", "format": "Metadata", "size": "1000"},
+    {"name": "apollo11.mp4", "format": "MPEG4", "source": "derivative",
+     "size": "50000000", "length": "12:34", "width": "640", "height": "480"},
+    {"name": "apollo11_512kb.mp4", "format": "512Kb MPEG4",
+     "source": "derivative", "size": "8000000", "length": "754"},
+]}
+
+
+def test_archive_normalize_picks_mp4():
+    candidate = media_search.normalize_archive_doc(
+        ARCHIVE_DOC, ARCHIVE_METADATA
+    )
+    assert candidate["source"] == "archive"
+    assert candidate["download_url"].endswith("/apollo11/apollo11_512kb.mp4")
+    assert candidate["duration"] == 754
+    assert candidate["thumb"].endswith("/services/img/apollo11")
+    assert "1969" in candidate["title"]
+
+
+def test_archive_search_simulated():
+    def fetch(url, headers=None):
+        if "advancedsearch" in url:
+            assert "mediatype%3Amovies" in url or "mediatype:movies" in url
+            return {"response": {"docs": [ARCHIVE_DOC]}}
+        return ARCHIVE_METADATA
+
+    media_search._cache.clear()
+    candidates, errors = media_search.search_media(
+        ["apollo 11"], ["archive"], "video", "landscape", 8,
+        fetch_json=fetch, keys={},
+    )
+    assert not errors
+    assert len(candidates) == 1
+    assert candidates[0]["source"] == "archive"
