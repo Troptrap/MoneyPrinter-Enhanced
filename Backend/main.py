@@ -395,37 +395,35 @@ def generate_voiceover():
 
 @app.route("/generate-sample", methods=["POST"])
 def generate_sample():
-    data = request.get_json()
-    script = data["script"]
-    voice = data["voice"]
-    ttsengine = data["ttsengine"]
-    sentences = sent_tokenize(script)
-    print(sentences)
-    # Remove empty strings
-    sentences = list(filter(lambda x: x != "", sentences))
-    paths = []
-    fcount = 1
-    # Generate TTS for every sentence
-    for sentence in sentences:
-        current_tts_path = os.path.abspath(os.path.join(TEMP_DIR, f"{fcount}.mp3"))
-        message_put(f"TTS: {sentence}")
-        _synthesize_sentence(sentence, voice, ttsengine, current_tts_path)
-
-        paths.append(current_tts_path)
-        fcount += 1
-    if len(paths) < 2:
-        combined_audio = pydub.AudioSegment.from_file(paths[0])
-    else:
-        combined_audio = pydub.AudioSegment.empty()  # Create an empty AudioSegment to hold the combined audio
-
+    """Voice preview for any TTS engine, so the choice is heard before
+    generating the whole video. Writes Frontend/sample.mp3."""
+    data = request.get_json(silent=True) or {}
+    script = (data.get("script") or "").strip()
+    voice = (data.get("voice") or "").strip()
+    ttsengine = data.get("ttsengine") or "microsoft"
+    if not script or not voice:
+        return jsonify({"error": "Lipsește textul mostrei sau vocea."}), 400
+    sentences = [s for s in sent_tokenize(script) if s.strip()]
+    if not sentences:
+        return jsonify({"error": "Textul mostrei este gol."}), 400
+    vlog(f"Mostră voce: motor={ttsengine} voce={voice} propoziții={len(sentences)}")
+    try:
+        os.makedirs(TEMP_DIR, exist_ok=True)
+        paths = []
+        for fcount, sentence in enumerate(sentences, start=1):
+            current_tts_path = os.path.abspath(
+                os.path.join(TEMP_DIR, f"sample_{fcount}.mp3"))
+            _synthesize_sentence(sentence, voice, ttsengine, current_tts_path)
+            paths.append(current_tts_path)
+        combined_audio = pydub.AudioSegment.empty()
         for path in paths:
-            audio_file = pydub.AudioSegment.from_file(path)  # Load each audio file into an AudioSegment
-            combined_audio += audio_file  # Concatenate the audio files sequentially
-
-    sample_path = os.path.join(FRONTEND_DIR, "sample.mp3")
-    combined_audio.export(sample_path, format="mp3")
-
-    return jsonify("Sample generated")
+            combined_audio += pydub.AudioSegment.from_file(path)
+        sample_path = os.path.join(FRONTEND_DIR, "sample.mp3")
+        combined_audio.export(sample_path, format="mp3")
+    except Exception as exc:
+        vlog(f"Mostra de voce a eșuat ({ttsengine}/{voice}): {exc}")
+        return jsonify({"error": f"Generarea mostrei a eșuat: {exc}"}), 502
+    return jsonify({"ok": True, "sample_url": "sample.mp3"})
 
 
 def _available_g4f_models():
@@ -1160,9 +1158,20 @@ def storyboard_media_search():
     vlog(f"Căutare gata: {len(candidates)} candidați {by_source}"
          + (f" | erori: {errors}" if errors else ""))
     if candidates:
+        # Preselection happens in the UI (first video, photo only on an
+        # explicit photo search or when no video exists); log both the
+        # top-scored candidate and the first video so they are not
+        # confused when a photo outscores every video.
         top = candidates[0]
-        vlog(f"  preselectat (primul video): {top['source']} {top['type']} "
+        vlog(f"  top candidat: {top['source']} {top['type']} "
              f"scor={top.get('score')} {top.get('title', '')[:60]}")
+        first_video = next(
+            (c for c in candidates if c["type"] == "video"), None
+        )
+        if first_video is not None and first_video is not top:
+            vlog(f"  primul video (preselecția UI la căutare mixtă): "
+                 f"{first_video['source']} scor={first_video.get('score')} "
+                 f"{first_video.get('title', '')[:60]}")
     return jsonify({"candidates": candidates, "errors": errors})
 
 
