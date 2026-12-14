@@ -16,6 +16,7 @@ let triedKeywordSets = {}; // sceneId -> [[...], ...] pentru "avoid"
 let saveTimer = null;
 let pollTimer = null;
 let lastProgressMessage = null;
+let projectGeneration = 0; // creste la generare/impartire: cautarile vechi se abandoneaza
 
 function defaultProject() {
 	return {
@@ -249,6 +250,7 @@ async function saveProject() {
 }
 
 async function loadProject() {
+	const generation = projectGeneration;
 	try {
 		const response = await fetch("/api/project");
 		if (response.status === 404) {
@@ -267,11 +269,12 @@ async function loadProject() {
 	} catch (e) {
 		setStatus("Nu am putut încărca proiectul: " + e.message, true);
 	}
+	if (generation !== projectGeneration) return;
 	applySettings();
 	renderScenes();
 	// Scene existente fara selectie: cauta si preselecteaza automat.
-	await searchAllScenes();
-	maybeScheduleAuto();
+	await searchAllScenes(generation);
+	if (generation === projectGeneration) maybeScheduleAuto();
 }
 
 // ---------- durate si acoperire ----------
@@ -673,7 +676,8 @@ async function regenerateKeywords(scene, button) {
 	}
 }
 
-async function searchScene(scene, button, typeOverride) {
+async function searchScene(scene, button, typeOverride, generation) {
+	if (generation == null) generation = projectGeneration;
 	if (!(scene.keywords || []).length) {
 		setStatus("Scena " + scene.id + " nu are keywords. Adaugă sau regenerează.", true);
 		return [];
@@ -701,6 +705,7 @@ async function searchScene(scene, button, typeOverride) {
 			visual: scene.visual || "",
 			clip_enabled: $("clip-enabled").checked,
 		});
+		if (generation !== projectGeneration) return []; // proiect inlocuit intre timp
 		const candidates = data.candidates || [];
 		candidatesByScene[scene.id] = candidates;
 		// Preselectie automata daca selectia e goala sau e tot una
@@ -775,7 +780,8 @@ async function searchScene(scene, button, typeOverride) {
 // candidat in fiecare. Trei scene in paralel; ritmul per provider e
 // tinut in backend (throttle + cooldown la 429), deci paralelismul nu
 // mai loveste cota API.
-async function searchAllScenes() {
+async function searchAllScenes(generation) {
+	if (generation == null) generation = projectGeneration;
 	cancelAuto();
 	const pending = (project.scenes || []).filter(
 		(scene) => !(scene.selected || []).length && (scene.keywords || []).length
@@ -785,9 +791,10 @@ async function searchAllScenes() {
 	let next = 0;
 	async function worker() {
 		while (next < pending.length) {
+			if (generation !== projectGeneration) return;
 			const scene = pending[next];
 			next += 1;
-			await searchScene(scene, null);
+			await searchScene(scene, null, null, generation);
 			done += 1;
 			setStatus(
 				"Caut clipuri și preselectez: " + done + "/" + pending.length + " scene…"
@@ -795,6 +802,7 @@ async function searchAllScenes() {
 		}
 	}
 	await Promise.all([worker(), worker(), worker()]);
+	if (generation !== projectGeneration) return;
 	setStatus("Clipuri preselectate pentru " + pending.length + " scene. Corectează unde e cazul.");
 }
 
@@ -807,6 +815,7 @@ async function generateScript(button) {
 		return;
 	}
 	stopAutoMode();
+	projectGeneration += 1;
 	button.disabled = true;
 	try {
 		const data = await apiPost(
@@ -836,6 +845,8 @@ async function splitScenes(button) {
 		return;
 	}
 	stopAutoMode();
+	projectGeneration += 1;
+	const generation = projectGeneration;
 	button.disabled = true;
 	try {
 		const data = await apiPost(
@@ -871,8 +882,8 @@ async function splitScenes(button) {
 		scheduleSave();
 		renderScenes();
 		setStatus(project.scenes.length + " scene create. Caut clipuri…");
-		await searchAllScenes();
-		maybeScheduleAuto();
+		await searchAllScenes(generation);
+		if (generation === projectGeneration) maybeScheduleAuto();
 	} catch (e) {
 		setStatus("Împărțirea în scene a eșuat: " + e.message, true);
 	} finally {

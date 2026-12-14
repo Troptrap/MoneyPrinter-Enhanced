@@ -83,3 +83,9 @@ def test_user_action_stops_auto_mode():
     # restarting the countdown on the old project
     assert js.count("stopAutoMode();") >= 5
     assert 'box.checked = false' in js
+
+
+def test_stale_searches_abandoned_on_new_project():
+    js = read("Frontend", "storyboard.js")
+    assert "projectGeneration" in js
+    assert "generation !== projectGeneration" in js
