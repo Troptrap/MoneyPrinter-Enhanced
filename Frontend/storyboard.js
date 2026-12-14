@@ -613,6 +613,7 @@ function candidateCard(scene, candidate) {
 		scene.selected.push(toSelected(candidate, false));
 		scheduleSave();
 		renderScenes();
+		maybeScheduleAuto();
 	});
 	el.appendChild(btn);
 	return el;
@@ -699,26 +700,35 @@ async function searchScene(scene, button, typeOverride) {
 		});
 		const candidates = data.candidates || [];
 		candidatesByScene[scene.id] = candidates;
-		// Preselectie automata daca selectia e goala. La cautare foto
-		// explicita, inlocuieste si selectia automata anterioara (video
-		// nepotrivit), dar nu atinge selectia manuala.
+		// Preselectie automata daca selectia e goala sau e tot una
+		// automata anterioara (re-cautarea o actualizeaza, inclusiv
+		// dupa re-ranking CLIP). Selectia manuala nu e atinsa.
 		const onlyAuto =
 			(scene.selected || []).length === 1 && scene.selected[0].auto;
 		if (
 			candidates.length &&
-			(!(scene.selected || []).length || (typeOverride === "photo" && onlyAuto))
+			(!(scene.selected || []).length || onlyAuto)
 		) {
-			// Fotografiile sunt rezerva pentru cand video-urile nu se
-			// potrivesc: la cautare mixta preselectam primul video, nu
-			// primul candidat (o foto cu taguri bune poate depasi orice
-			// video la scor). Foto preselectata doar la cautare foto
-			// explicita sau cand nu exista niciun video.
 			const wantPhoto =
 				typeOverride === "photo" ||
 				(!typeOverride && $("media-type").value === "photo");
-			const pick = wantPhoto
-				? candidates[0]
-				: candidates.find((c) => c.type === "video") || candidates[0];
+			const firstVideo = candidates.find((c) => c.type === "video");
+			let pick;
+			if (wantPhoto || !firstVideo) {
+				pick = candidates[0];
+			} else if (
+				candidates[0].type === "photo" &&
+				candidates[0].clip_score != null &&
+				firstVideo.clip_score != null &&
+				candidates[0].clip_score >= firstVideo.clip_score + 0.02
+			) {
+				// O foto clar mai relevanta vizual decat cel mai bun
+				// video castiga preselectia; fara scoruri CLIP ramane
+				// regula veche (video preferat, foto e rezerva).
+				pick = candidates[0];
+			} else {
+				pick = firstVideo;
+			}
 			scene.selected = [toSelected(pick, true)];
 			scheduleSave();
 		}
@@ -738,6 +748,9 @@ async function searchScene(scene, button, typeOverride) {
 			"Scena " + scene.id + ": " + candidates.length + " candidați găsiți." +
 				(clipScored ? " CLIP a scorat " + clipScored + "." : "")
 		);
+		// Selectia tocmai s-a putut completa: countdown-ul automat
+		// trebuie (re)pornit, altfel pasul urmator nu mai e anuntat.
+		maybeScheduleAuto();
 		return candidates;
 	} catch (e) {
 		setStatus("Căutarea a eșuat: " + e.message, true);

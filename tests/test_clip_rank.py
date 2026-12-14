@@ -131,3 +131,20 @@ def test_threads_and_enabled_parsing():
     assert clip_rank._enabled({}) is True
     assert clip_rank._enabled({"CLIP_ENABLED": "0"}) is False
     assert clip_rank._enabled({"CLIP_ENABLED": "auto"}) is True
+
+
+def test_sanitize_visual_folds_diacritics_and_spaces():
+    assert clip_rank._sanitize_visual(
+        "  un  tractor   roșu — în câmp… ") == "un tractor rosu in camp..."
+    assert clip_rank._sanitize_visual("") == ""
+    assert clip_rank._sanitize_visual(None) == ""
+
+
+def test_small_thumb_url():
+    pexels = {"thumb": "https://images.pexels.com/photos/1/x.jpeg"}
+    assert clip_rank._small_thumb_url(pexels).endswith(
+        "?auto=compress&w=320")
+    pixabay = {"thumb": "https://cdn.pixabay.com/photo/x_640.jpg"}
+    assert clip_rank._small_thumb_url(pixabay).endswith("_340.jpg")
+    other = {"thumb": "https://example.test/x.jpg"}
+    assert clip_rank._small_thumb_url(other) == other["thumb"]

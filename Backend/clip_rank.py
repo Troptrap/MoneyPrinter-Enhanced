@@ -18,6 +18,8 @@ import json
 import os
 import platform
 import threading
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 import time
 import urllib.request
 
@@ -195,6 +197,27 @@ class ClipEncoder:
         self.dim = lib.clip_get_text_hparams(self.ctx).contents.projection_dim
         _vlog(f"model încărcat: {self.model_name} "
               f"({time.perf_counter() - started:.2f}s, {threads} thread-uri)")
+        self._warmup_tokenizer()
+
+    def _warmup_tokenizer(self):
+        # clip.cpp prints "clip_tokenize: unknown token ' '" to stderr
+        # on the very first tokenize call only; scoring is unaffected
+        # (benchmark ranking was 9/10 with it). Burn that first call
+        # here with stderr muted so the terminal stays clean.
+        try:
+            saved = os.dup(2)
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, 2)
+                tokens = _ClipTokens()
+                self.lib.clip_tokenize(self.ctx, b"warmup",
+                                       ctypes.byref(tokens))
+            finally:
+                os.dup2(saved, 2)
+                os.close(devnull)
+                os.close(saved)
+        except Exception:
+            pass
 
     def encode_text(self, text):
         tokens = _ClipTokens()
@@ -258,8 +281,8 @@ def _fetch_thumb_bytes(url):
     return data
 
 
-def _thumb_path(url, fetch_bytes, thumb_dir):
-    digest = hashlib.sha256(url.encode()).hexdigest()
+def _thumb_path(url, fetch_bytes, thumb_dir, cache_key=None):
+    digest = hashlib.sha256((cache_key or url).encode()).hexdigest()
     path = os.path.join(thumb_dir, digest + ".img")
     if os.path.isfile(path) and os.path.getsize(path) > 0:
         return path
@@ -289,6 +312,28 @@ def _save_embedding_cache(cache_path, cache):
     os.replace(part, cache_path)
 
 
+def _sanitize_visual(visual):
+    """CLIP's BPE tokenizer prints "unknown token" for characters
+    outside its vocab (diacritics, fancy punctuation, double spaces).
+    Fold to plain ASCII words; the visual meaning survives."""
+    folded = unicodedata.normalize("NFKD", visual or "")
+    ascii_text = folded.encode("ascii", "ignore").decode("ascii")
+    return " ".join(ascii_text.split())
+
+
+def _small_thumb_url(candidate):
+    """Ask the provider CDN for a small thumbnail when it supports it:
+    CLIP resizes to 224px anyway, and full-size thumbs dominate the
+    download+decode time on the phone."""
+    url = candidate.get("thumb") or ""
+    if "images.pexels.com" in url and "w=" not in url:
+        sep = "&" if "?" in url else "?"
+        return f"{url}{sep}auto=compress&w=320"
+    if "pixabay.com" in url:
+        return url.replace("_640.", "_340.").replace("_1280.", "_340.")
+    return url
+
+
 def rerank(candidates, visual, encoder=None, fetch_bytes=None,
            thumb_dir=None, cache_path=None, top_n=TOP_N):
     """Re-order the top metadata candidates by visual similarity.
@@ -298,7 +343,7 @@ def rerank(candidates, visual, encoder=None, fetch_bytes=None,
     metadata order after the scored ones. Any CLIP failure returns the
     candidates unchanged.
     """
-    visual = (visual or "").strip()
+    visual = _sanitize_visual(visual)
     if not visual or not candidates:
         return candidates
     encoder = encoder if encoder is not None else _get_encoder()
@@ -309,7 +354,30 @@ def rerank(candidates, visual, encoder=None, fetch_bytes=None,
     cache_path = cache_path or os.path.join(TEMP_DIR, "clip_embeddings.json")
 
     started = time.perf_counter()
-    # One ggml context shared by parallel scene searches: serialize.
+    head = [dict(c) for c in candidates[:top_n]]
+    # Download thumbnails in parallel first (network-bound); only the
+    # encode step needs the serialized ggml context. Doing downloads
+    # inside the lock made parallel scene searches queue behind each
+    # other's network waits.
+    def prepare(item):
+        thumb = item.get("thumb") or ""
+        if not thumb:
+            return item, None, None
+        key = hashlib.sha256(
+            (encoder.model_name + "|" + thumb).encode()).hexdigest()
+        try:
+            path = _thumb_path(_small_thumb_url(item), fetch_bytes, thumb_dir,
+                               cache_key=thumb)
+        except Exception as e:
+            _vlog(f"candidat nescorat ({item.get('source')} "
+                  f"{item.get('id')}): {e}")
+            return item, key, None
+        return item, key, path
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        prepared = list(pool.map(prepare, head))
+    download_s = time.perf_counter() - started
+    encode_started = time.perf_counter()
     with _lock:
         try:
             text_vec = encoder.encode_text(visual)
@@ -320,20 +388,15 @@ def rerank(candidates, visual, encoder=None, fetch_bytes=None,
         cache_dirty = False
         scored, unscored = [], []
         cached_count = 0
-        for candidate in candidates[:top_n]:
-            item = dict(candidate)
-            thumb = item.get("thumb") or ""
-            if not thumb:
+        for item, key, path in prepared:
+            if key is None or path is None:
                 unscored.append(item)
                 continue
-            key = hashlib.sha256(
-                (encoder.model_name + "|" + thumb).encode()).hexdigest()
             vec = cache.get(key)
             if vec:
                 cached_count += 1
             else:
                 try:
-                    path = _thumb_path(thumb, fetch_bytes, thumb_dir)
                     vec = encoder.encode_image(path)
                 except Exception as e:
                     _vlog(f"candidat nescorat ({item.get('source')} "
@@ -353,15 +416,17 @@ def rerank(candidates, visual, encoder=None, fetch_bytes=None,
                 _save_embedding_cache(cache_path, cache)
             except Exception as e:
                 _vlog(f"cache embeddings nesalvat: {e}")
+    encode_s = time.perf_counter() - encode_started
     rest = [dict(c) for c in candidates[top_n:]]
     scored.sort(
         key=lambda c: -(c["clip_score"]
                         + METADATA_WEIGHT * (c.get("score") or 0)))
-    elapsed = time.perf_counter() - started
     if scored:
         top = scored[0]
         _vlog(f"{len(scored)}/{min(top_n, len(candidates))} candidați "
-              f"scorați ({cached_count} din cache) în {elapsed:.1f}s; "
+              f"scorați ({cached_count} din cache) în "
+              f"{time.perf_counter() - started:.1f}s "
+              f"(descărcare {download_s:.1f}s, encode {encode_s:.1f}s); "
               f"top: {top.get('source')} {top.get('type')} "
               f"CLIP {top['clip_score']} metadata {top.get('score')}")
     return scored + unscored + rest
