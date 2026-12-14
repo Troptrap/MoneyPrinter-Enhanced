@@ -61,4 +61,5 @@ def test_auto_controls_live_in_sticky_bar():
 def test_voiceover_progress_message_not_truncated():
     main = read("Backend", "main.py")
     assert "narration[:60]" not in main
-    assert "TTS scenă {scene_index + 1}/{len(narrated)}: {narration}" in main
+    assert "{scene_index + 1}/{len(narrated)}: {narration}" in main
+    assert "TTS scenă" not in main

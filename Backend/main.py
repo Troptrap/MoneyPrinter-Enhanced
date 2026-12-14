@@ -1220,7 +1220,7 @@ def storyboard_voiceover():
             # Mesaj complet, netrunchiat: caseta de progres deruleaza
             # automat, deci textul lung nu ocupa ecranul.
             message_put(
-                f"TTS scenă {scene_index + 1}/{len(narrated)}: {narration}"
+                f"{scene_index + 1}/{len(narrated)}: {narration}"
             )
             if ttsengine == "gemini":
                 # One Live session per scene; sentence timings estimated
