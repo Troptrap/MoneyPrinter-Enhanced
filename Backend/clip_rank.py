@@ -19,6 +19,7 @@ import os
 import platform
 import threading
 import unicodedata
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 import time
 import urllib.request
@@ -32,6 +33,7 @@ MAX_THUMB_BYTES = 2 * 1024 * 1024
 THUMB_TIMEOUT = 10
 
 _lock = threading.Lock()
+_encoder_lock = threading.Lock()
 _encoder = None
 _encoder_failed = False
 
@@ -83,6 +85,9 @@ def find_installation(env=None, root=None, home=None):
         lib_candidates.append(env["CLIP_LIB_DIR"])
     lib_candidates += [
         os.path.join(root, "models", "clip.cpp", "build"),
+        # Multi-config generators (Visual Studio) nest the output.
+        os.path.join(root, "models", "clip.cpp", "build", "Release"),
+        os.path.join(root, "models", "clip.cpp", "build", "bin"),
         os.path.join(home, "clip.cpp", "build"),
     ]
     model_candidates = []
@@ -253,17 +258,22 @@ def _get_encoder():
     global _encoder, _encoder_failed
     if _encoder is not None or _encoder_failed:
         return _encoder
-    if not _enabled():
-        return None
-    lib_dir, model = find_installation()
-    if not lib_dir:
-        return None
-    try:
-        _encoder = ClipEncoder(lib_dir, model, _threads())
-    except Exception as e:
-        _encoder_failed = True
-        _vlog(f"indisponibil, continui pe metadata: {e}")
-        return None
+    with _encoder_lock:
+        # Parallel scene searches race here on first use; without the
+        # lock each loaded its own copy of the model.
+        if _encoder is not None or _encoder_failed:
+            return _encoder
+        if not _enabled():
+            return None
+        lib_dir, model = find_installation()
+        if not lib_dir:
+            return None
+        try:
+            _encoder = ClipEncoder(lib_dir, model, _threads())
+        except Exception as e:
+            _encoder_failed = True
+            _vlog(f"indisponibil, continui pe metadata: {e}")
+            return None
     return _encoder
 
 
@@ -288,10 +298,16 @@ def _thumb_path(url, fetch_bytes, thumb_dir, cache_key=None):
         return path
     data = fetch_bytes(url)
     os.makedirs(thumb_dir, exist_ok=True)
-    part = path + ".part"
-    with open(part, "wb") as f:
-        f.write(data)
-    os.replace(part, path)
+    # Unique .part name: parallel searches may fetch the same thumb.
+    part = f"{path}.{uuid.uuid4().hex}.part"
+    try:
+        with open(part, "wb") as f:
+            f.write(data)
+        os.replace(part, path)
+    except BaseException:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
     return path
 
 
@@ -359,12 +375,16 @@ def rerank(candidates, visual, encoder=None, fetch_bytes=None,
     # encode step needs the serialized ggml context. Doing downloads
     # inside the lock made parallel scene searches queue behind each
     # other's network waits.
+    known_cache = _load_embedding_cache(cache_path)
+
     def prepare(item):
         thumb = item.get("thumb") or ""
         if not thumb:
             return item, None, None
         key = hashlib.sha256(
             (encoder.model_name + "|" + thumb).encode()).hexdigest()
+        if key in known_cache:
+            return item, key, ""  # embedding cached, no download needed
         try:
             path = _thumb_path(_small_thumb_url(item), fetch_bytes, thumb_dir,
                                cache_key=thumb)
@@ -390,6 +410,9 @@ def rerank(candidates, visual, encoder=None, fetch_bytes=None,
         cached_count = 0
         for item, key, path in prepared:
             if key is None or path is None:
+                unscored.append(item)
+                continue
+            if path == "" and key not in cache:
                 unscored.append(item)
                 continue
             vec = cache.get(key)

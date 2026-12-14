@@ -148,3 +148,46 @@ def test_small_thumb_url():
     assert clip_rank._small_thumb_url(pixabay).endswith("_340.jpg")
     other = {"thumb": "https://example.test/x.jpg"}
     assert clip_rank._small_thumb_url(other) == other["thumb"]
+
+
+def test_cached_embedding_skips_thumb_download(tmp_path):
+    encoder = FakeEncoder({"a.jpg": [0.25, 0.97]})
+    kwargs = dict(encoder=encoder, thumb_dir=str(tmp_path / "thumbs"),
+                  cache_path=str(tmp_path / "emb.json"))
+    clip_rank.rerank([candidate("a", 1.0)], "visual",
+                     fetch_bytes=fetch_factory(), **kwargs)
+    # Thumb cache wiped and network down: embedding cache alone suffices.
+    import shutil
+    shutil.rmtree(tmp_path / "thumbs")
+
+    def broken_fetch(url):
+        raise OSError("network down")
+
+    ranked = clip_rank.rerank([candidate("a", 1.0)], "visual",
+                              fetch_bytes=broken_fetch, **kwargs)
+    assert ranked[0]["clip_score"] == 0.25
+
+
+def test_parallel_same_thumb_download(tmp_path):
+    import threading
+    import time
+
+    def slow_fetch(url):
+        time.sleep(0.05)
+        return JPEG + url.encode()
+
+    results, errors = [], []
+
+    def worker():
+        try:
+            results.append(clip_rank._thumb_path(
+                "https://example.test/a.jpg", slow_fetch, str(tmp_path)))
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == []
+    assert len(set(results)) == 1
+    assert os.path.getsize(results[0]) > 0

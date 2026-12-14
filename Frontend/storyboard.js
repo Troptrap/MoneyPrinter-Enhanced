@@ -531,6 +531,7 @@ function selectedItem(scene, item, itemIndex) {
 		scene.selected.splice(itemIndex, 1);
 		scheduleSave();
 		renderScenes();
+		maybeScheduleAuto();
 	});
 	el.addEventListener("dragstart", (event) => {
 		el.classList.add("dragging");
@@ -713,19 +714,24 @@ async function searchScene(scene, button, typeOverride) {
 				typeOverride === "photo" ||
 				(!typeOverride && $("media-type").value === "photo");
 			const firstVideo = candidates.find((c) => c.type === "video");
+			const scored = candidates.filter((c) => c.clip_score != null);
+			const bestPhoto = scored
+				.filter((c) => c.type === "photo")
+				.sort((a, b) => b.clip_score - a.clip_score)[0];
+			const bestVideo = scored
+				.filter((c) => c.type === "video")
+				.sort((a, b) => b.clip_score - a.clip_score)[0];
 			let pick;
 			if (wantPhoto || !firstVideo) {
 				pick = candidates[0];
 			} else if (
-				candidates[0].type === "photo" &&
-				candidates[0].clip_score != null &&
-				firstVideo.clip_score != null &&
-				candidates[0].clip_score >= firstVideo.clip_score + 0.02
+				bestPhoto &&
+				(!bestVideo || bestPhoto.clip_score >= bestVideo.clip_score + 0.02)
 			) {
 				// O foto clar mai relevanta vizual decat cel mai bun
 				// video castiga preselectia; fara scoruri CLIP ramane
 				// regula veche (video preferat, foto e rezerva).
-				pick = candidates[0];
+				pick = bestPhoto;
 			} else {
 				pick = firstVideo;
 			}
@@ -1276,10 +1282,12 @@ async function loadClipStatus() {
 	try {
 		const response = await fetch("/api/clip/status");
 		const data = await response.json();
-		$("clip-status").textContent = data.installed
+		$("clip-status").textContent = data.available
 			? "(activ, " + data.threads + " thread-uri)"
-			: "(neinstalat: python scripts/setup_clip.py)";
-		$("clip-enabled").disabled = !data.installed;
+			: data.installed
+				? "(dezactivat din .env: CLIP_ENABLED)"
+				: "(neinstalat: python scripts/setup_clip.py)";
+		$("clip-enabled").disabled = !data.available;
 	} catch (e) {
 		$("clip-status").textContent = "";
 	}
