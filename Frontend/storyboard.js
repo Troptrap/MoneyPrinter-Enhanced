@@ -253,12 +253,16 @@ function saveLocalProject() {
 }
 
 // Doar inainte de voce/render: backend-ul citeste scenele de pe server.
+// Intoarce false la esec: apelantul TREBUIE sa opreasca pasul, altfel
+// vocea/renderul ar rula pe proiectul vechi ramas pe server.
 async function saveProject() {
 	saveLocalProject();
 	try {
 		await apiPost("/api/project", project);
+		return true;
 	} catch (e) {
 		setStatus("Trimiterea proiectului pe server a eșuat: " + e.message, true);
+		return false;
 	}
 }
 
@@ -822,6 +826,7 @@ async function generateScript(button) {
 	}
 	stopAutoMode();
 	projectGeneration += 1;
+	const generation = projectGeneration;
 	button.disabled = true;
 	try {
 		const data = await apiPost(
@@ -834,11 +839,14 @@ async function generateScript(button) {
 				aiSelection()
 			)
 		);
+		if (generation !== projectGeneration) return; // actiune mai noua intre timp
 		$("script").value = data.script || "";
 		scheduleSave();
 		setStatus("Script generat. Îl poți edita înainte de împărțirea în scene.");
 	} catch (e) {
-		setStatus("Generarea scriptului a eșuat: " + e.message, true);
+		if (generation === projectGeneration) {
+			setStatus("Generarea scriptului a eșuat: " + e.message, true);
+		}
 	} finally {
 		button.disabled = false;
 	}
@@ -866,6 +874,7 @@ async function splitScenes(button) {
 				aiSelection()
 			)
 		);
+		if (generation !== projectGeneration) return; // actiune mai noua intre timp
 		project.output_path = null;
 		project.audio_path = null;
 		project.scenes = (data.scenes || []).map((scene, i) => ({
@@ -891,7 +900,9 @@ async function splitScenes(button) {
 		await searchAllScenes(generation);
 		if (generation === projectGeneration) maybeScheduleAuto();
 	} catch (e) {
-		setStatus("Împărțirea în scene a eșuat: " + e.message, true);
+		if (generation === projectGeneration) {
+			setStatus("Împărțirea în scene a eșuat: " + e.message, true);
+		}
 	} finally {
 		button.disabled = false;
 	}
@@ -932,7 +943,7 @@ async function generateVoiceover(button) {
 	if ($("use-music").checked && !$("bg-song").value) {
 		await pickRandomSong();
 	}
-	await saveProject();
+	if (!(await saveProject())) return false;
 	button.disabled = true;
 	$("progress").textContent = "";
 	startPolling();
@@ -982,7 +993,7 @@ async function renderVideo(button) {
 		return false;
 	}
 	cancelAuto();
-	await saveProject();
+	if (!(await saveProject())) return false;
 	button.disabled = true;
 	$("progress").textContent = "";
 	$("output-link").classList.add("hidden");

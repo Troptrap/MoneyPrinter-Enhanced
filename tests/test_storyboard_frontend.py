@@ -98,3 +98,8 @@ def test_project_persists_in_localstorage_not_server():
     # server only receives the project explicitly before voice/render
     assert js.count('apiPost("/api/project", project)') == 1
     assert 'fetch("/api/project")' not in js
+    # a failed project upload must abort voice/render, never run them
+    # on the stale project still sitting on the server
+    assert js.count("if (!(await saveProject())) return false;") == 2
+    # late script/split responses must not overwrite a newer action
+    assert js.count("if (generation !== projectGeneration) return;") >= 3
