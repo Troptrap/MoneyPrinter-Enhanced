@@ -89,3 +89,12 @@ def test_stale_searches_abandoned_on_new_project():
     js = read("Frontend", "storyboard.js")
     assert "projectGeneration" in js
     assert "generation !== projectGeneration" in js
+
+
+def test_project_persists_in_localstorage_not_server():
+    js = read("Frontend", "storyboard.js")
+    assert "localStorage.setItem(PROJECT_STORAGE_KEY" in js
+    assert "localStorage.getItem(PROJECT_STORAGE_KEY" in js
+    # server only receives the project explicitly before voice/render
+    assert js.count('apiPost("/api/project", project)') == 1
+    assert 'fetch("/api/project")' not in js

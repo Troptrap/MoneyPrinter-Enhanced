@@ -1,8 +1,9 @@
 // Storyboard: script editabil -> scene -> clipuri per scena -> voce -> video.
 // Contract API: vezi planul overhaul (sectiunile 3, 7, 10).
-// Starea proiectului traieste in `project` si se salveaza automat
-// prin POST /api/project (debounce 800ms). Candidatii de cautare NU se
-// persista; doar selectia si keywords ajung in proiect.
+// Starea proiectului traieste in `project` si se salveaza automat in
+// localStorage (browser), nu pe server. Serverul primeste proiectul
+// doar explicit, inainte de voce/render, pentru ca backend-ul are
+// nevoie de scene acolo. Candidatii de cautare NU se persista.
 
 "use strict";
 
@@ -232,49 +233,54 @@ function aiSelection() {
 	};
 }
 
-// ---------- salvare automata ----------
+// ---------- salvare automata (localStorage) ----------
+
+const PROJECT_STORAGE_KEY = "moneyprinter.storyboard.project.v1";
 
 function scheduleSave() {
 	collectSettings();
 	clearTimeout(saveTimer);
-	saveTimer = setTimeout(saveProject, 800);
+	saveTimer = setTimeout(saveLocalProject, 800);
 }
 
-async function saveProject() {
+function saveLocalProject() {
 	collectSettings();
+	try {
+		localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(project));
+	} catch (e) {
+		setStatus("Salvarea locală a proiectului a eșuat: " + e.message, true);
+	}
+}
+
+// Doar inainte de voce/render: backend-ul citeste scenele de pe server.
+async function saveProject() {
+	saveLocalProject();
 	try {
 		await apiPost("/api/project", project);
 	} catch (e) {
-		setStatus("Salvarea proiectului a eșuat: " + e.message, true);
+		setStatus("Trimiterea proiectului pe server a eșuat: " + e.message, true);
 	}
 }
 
-async function loadProject() {
-	const generation = projectGeneration;
+function loadProject() {
 	try {
-		const response = await fetch("/api/project");
-		if (response.status === 404) {
-			applySettings();
-			renderScenes();
-			return;
+		const raw = localStorage.getItem(PROJECT_STORAGE_KEY);
+		if (raw) {
+			const data = JSON.parse(raw);
+			project = Object.assign(defaultProject(), data);
+			project.settings = Object.assign(
+				defaultProject().settings,
+				data.settings || {}
+			);
+			project.scenes = data.scenes || [];
 		}
-		if (!response.ok) throw new Error("HTTP " + response.status);
-		const data = await response.json();
-		project = Object.assign(defaultProject(), data);
-		project.settings = Object.assign(
-			defaultProject().settings,
-			data.settings || {}
-		);
-		project.scenes = data.scenes || [];
 	} catch (e) {
-		setStatus("Nu am putut încărca proiectul: " + e.message, true);
+		setStatus("Nu am putut încărca proiectul local: " + e.message, true);
 	}
-	if (generation !== projectGeneration) return;
 	applySettings();
 	renderScenes();
-	// Scene existente fara selectie: cauta si preselecteaza automat.
-	await searchAllScenes(generation);
-	if (generation === projectGeneration) maybeScheduleAuto();
+	// Nimic nu porneste singur la incarcarea paginii: nici cautare/
+	// preselectie pe scenele vechi, nici countdown automat.
 }
 
 // ---------- durate si acoperire ----------
@@ -948,6 +954,7 @@ async function generateVoiceover(button) {
 			renderScenes();
 		}
 		project.output_path = null;
+		saveLocalProject();
 		updateVoicePreview(true);
 		setStatus("Voce generată. O poți asculta mai jos, înainte de video.");
 		maybeScheduleAuto();
