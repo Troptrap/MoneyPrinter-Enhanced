@@ -29,6 +29,9 @@ function defaultProject() {
 			ttsengine: "microsoft",
 			use_music: false,
 			bg_song: null,
+			bg_song_label: null,
+			auto_mode: false,
+			auto_delay: 15,
 			target_scene_seconds: 7,
 			ai_model: "g4f",
 			g4f_model: null,
@@ -135,6 +138,9 @@ function collectSettings() {
 		ttsengine: $("tts-engine").value,
 		use_music: $("use-music").checked,
 		bg_song: $("bg-song").value || null,
+		bg_song_label: $("song-label").dataset.label || null,
+		auto_mode: $("auto-mode").checked,
+		auto_delay: Number($("auto-delay").value) || 15,
 		target_scene_seconds: Number($("target-scene-seconds").value) || 7,
 		pause_seconds: pauseSeconds(),
 		ai_model: $("ai-model").value,
@@ -161,6 +167,14 @@ function applySettings() {
 	}
 	$("use-music").checked = !!s.use_music;
 	$("bg-song").value = s.bg_song || "";
+	setSongLabel(s.bg_song_label || null);
+	$("music-box").open = !!s.use_music;
+	$("auto-mode").checked = !!s.auto_mode;
+	$("auto-delay").value = String(s.auto_delay || 15);
+	if (s.bg_song) {
+		showSongPlayer($("song-player"), s.bg_song, false);
+	}
+	updateVoicePreview();
 	updateEngineVisibility();
 	updateAiModelVisibility();
 	if (s.g4f_model) {
@@ -253,7 +267,8 @@ async function loadProject() {
 	applySettings();
 	renderScenes();
 	// Scene existente fara selectie: cauta si preselecteaza automat.
-	searchAllScenes();
+	await searchAllScenes();
+	maybeScheduleAuto();
 }
 
 // ---------- durate si acoperire ----------
@@ -798,6 +813,8 @@ async function splitScenes(button) {
 				aiSelection()
 			)
 		);
+		project.output_path = null;
+		project.audio_path = null;
 		project.scenes = (data.scenes || []).map((scene, i) => ({
 			id: scene.id || "s" + (i + 1),
 			narration: scene.narration || "",
@@ -819,6 +836,7 @@ async function splitScenes(button) {
 		renderScenes();
 		setStatus(project.scenes.length + " scene create. Caut clipuri…");
 		await searchAllScenes();
+		maybeScheduleAuto();
 	} catch (e) {
 		setStatus("Împărțirea în scene a eșuat: " + e.message, true);
 	} finally {
@@ -855,7 +873,11 @@ function stopPolling() {
 async function generateVoiceover(button) {
 	if (!project.scenes.length) {
 		setStatus("Nu există scene. Împarte scriptul în scene întâi.", true);
-		return;
+		return false;
+	}
+	cancelAuto();
+	if ($("use-music").checked && !$("bg-song").value) {
+		await pickRandomSong();
 	}
 	await saveProject();
 	button.disabled = true;
@@ -878,20 +900,34 @@ async function generateVoiceover(button) {
 			applySettings();
 			renderScenes();
 		}
-		setStatus("Voce generată. Duratele scenelor sunt acum reale.");
+		project.output_path = null;
+		updateVoicePreview(true);
+		setStatus("Voce generată. O poți asculta mai jos, înainte de video.");
+		maybeScheduleAuto();
+		return true;
 	} catch (e) {
 		setStatus("Generarea vocii a eșuat: " + e.message, true);
+		return false;
 	} finally {
 		stopPolling();
 		button.disabled = false;
 	}
 }
 
+function updateVoicePreview(forceReload) {
+	const hasAudio = !!(project.audio_path || project.scenes.some((sc) => sc.audio));
+	$("voice-preview").classList.toggle("hidden", !hasAudio);
+	if (hasAudio && (forceReload || !$("voice-player").src)) {
+		$("voice-player").src = "ttsoutput.mp3?cb=" + Date.now();
+	}
+}
+
 async function renderVideo(button) {
 	if (!project.scenes.length) {
 		setStatus("Nu există scene de randat.", true);
-		return;
+		return false;
 	}
+	cancelAuto();
 	await saveProject();
 	button.disabled = true;
 	$("progress").textContent = "";
@@ -911,6 +947,7 @@ async function renderVideo(button) {
 		link.href = data.output_url || "output.mp4";
 		link.classList.remove("hidden");
 		setStatus("Video generat.");
+		return true;
 	} catch (e) {
 		setStatus("Randarea a eșuat: " + e.message, true);
 		const problemScenes = (e.data && e.data.scenes) || [];
@@ -928,16 +965,214 @@ async function renderVideo(button) {
 	}
 }
 
-// ---------- muzica (shared.js) ----------
+// ---------- muzica de fundal ----------
+// Modelul vechi (genre/mood/artist/title/instrument), dar asezat
+// compact: un <details> in panoul "Voce si video", filtre pe un rand,
+// rezultate intr-o lista derulabila, click = selecteaza + descarca.
 
-function pickRandomSong() {
-	if (typeof grabRandomSong !== "function") {
-		setStatus("shared.js nu e încărcat; muzica aleatorie nu e disponibilă.", true);
+let songFiltersLoaded = false;
+let lastSongResults = [];
+
+function setSongLabel(label) {
+	const el = $("song-label");
+	el.dataset.label = label || "";
+	el.textContent = label || "niciuna selectată";
+}
+
+async function loadSongFilters() {
+	if (songFiltersLoaded) return;
+	songFiltersLoaded = true;
+	const fill = async (path, selectId) => {
+		try {
+			const values = await (await fetch(path)).json();
+			const select = $(selectId);
+			(values || [])
+				.filter(Boolean)
+				.sort((a, b) => String(a).localeCompare(String(b)))
+				.forEach((value) => {
+					const option = document.createElement("option");
+					option.value = value;
+					option.textContent = value;
+					select.appendChild(option);
+				});
+		} catch (e) {
+			/* filtrele raman goale; cautarea fara filtru merge oricum */
+		}
+	};
+	await Promise.all([
+		fill("/songs/genres", "song-genre"),
+		fill("/songs/moods", "song-mood"),
+		fill("/songs/instruments", "song-instrument"),
+	]);
+}
+
+function songFilterParams() {
+	const params = new URLSearchParams();
+	const fields = [
+		["genre", "song-genre"],
+		["mood", "song-mood"],
+		["instrument", "song-instrument"],
+		["artist", "song-artist"],
+		["title", "song-title"],
+	];
+	for (const [name, id] of fields) {
+		const value = $(id).value.trim();
+		if (value) params.set(name, value);
+	}
+	return params;
+}
+
+async function fetchFilteredSongs() {
+	const params = songFilterParams();
+	const url = "/songs" + (params.toString() ? "?" + params.toString() : "");
+	const data = await (await fetch(url)).json();
+	return Object.values(data || {});
+}
+
+async function searchSongs(button) {
+	button.disabled = true;
+	try {
+		lastSongResults = await fetchFilteredSongs();
+		renderSongResults();
+	} catch (e) {
+		setStatus("Căutarea melodiilor a eșuat: " + e.message, true);
+	} finally {
+		button.disabled = false;
+	}
+}
+
+function renderSongResults() {
+	const box = $("song-results");
+	box.innerHTML = "";
+	$("song-count").textContent = lastSongResults.length
+		? lastSongResults.length + " melodii" +
+			(lastSongResults.length > 50 ? " (primele 50 afișate)" : "")
+		: "Nicio melodie pentru filtrul ăsta.";
+	lastSongResults.slice(0, 50).forEach((song) => {
+		const row = document.createElement("button");
+		row.type = "button";
+		row.className = "song-row";
+		row.textContent =
+			song.title + " — " + song.artist +
+			" · " + (song.genre || "") +
+			(song.mood ? " · " + song.mood : "");
+		row.addEventListener("click", () => selectSong(song, row));
+		box.appendChild(row);
+	});
+}
+
+async function selectSong(song, row) {
+	const label = song.title + " — " + song.artist;
+	setStatus("Descarc melodia: " + label + "…");
+	try {
+		const id = extractGoogleDriveId(song.url);
+		const data = await downloadSongById(id);
+		if (data.downloaded !== "true") {
+			throw new Error("descărcarea a eșuat");
+		}
+		$("bg-song").value = data.filename;
+		setSongLabel(label);
+		$("use-music").checked = true;
+		showSongPlayer($("song-player"), data.filename, false);
+		document
+			.querySelectorAll(".song-row.selected")
+			.forEach((el) => el.classList.remove("selected"));
+		if (row) row.classList.add("selected");
+		scheduleSave();
+		setStatus("Melodie selectată: " + label + ".");
+		return true;
+	} catch (e) {
+		setStatus("Melodia nu a putut fi descărcată: " + e.message, true);
+		return false;
+	}
+}
+
+async function pickRandomSong() {
+	try {
+		const songs = await fetchFilteredSongs();
+		if (!songs.length) {
+			setStatus("Nicio melodie pentru filtrul ales.", true);
+			return false;
+		}
+		const song = songs[Math.floor(Math.random() * songs.length)];
+		return await selectSong(song, null);
+	} catch (e) {
+		setStatus("Melodia aleatorie a eșuat: " + e.message, true);
+		return false;
+	}
+}
+
+// ---------- mod automat ----------
+// Daca modul automat e pornit si utilizatorul nu intervine timp de
+// N secunde, pasul urmator (voce, apoi video) porneste singur.
+// Orice interactiune reseteaza numaratoarea; erorile opresc modul.
+
+let autoTimer = null;
+let autoRemaining = 0;
+let autoStep = null; // "voice" | "render"
+
+function autoDelaySeconds() {
+	return Number($("auto-delay").value) || 15;
+}
+
+function nextAutoStep() {
+	if (!project.scenes.length) return null;
+	if (project.scenes.some((scene) => !(scene.selected || []).length)) return null;
+	if (project.scenes.some((scene) => !scene.audio)) return "voice";
+	if (!project.output_path) return "render";
+	return null;
+}
+
+function maybeScheduleAuto() {
+	cancelAuto();
+	if (!$("auto-mode").checked) return;
+	autoStep = nextAutoStep();
+	if (!autoStep) return;
+	autoRemaining = autoDelaySeconds();
+	updateAutoCountdown();
+	autoTimer = setInterval(autoTick, 1000);
+}
+
+function updateAutoCountdown() {
+	$("auto-countdown").textContent = autoStep
+		? "Automat: " +
+			(autoStep === "voice" ? "generez vocea" : "generez video") +
+			" în " + autoRemaining + "s (intervino ca să amâni)"
+		: "";
+}
+
+function autoTick() {
+	autoRemaining -= 1;
+	if (autoRemaining > 0) {
+		updateAutoCountdown();
 		return;
 	}
-	grabRandomSong($("bg-song"), $("song-player"));
-	// bgSong se completeaza asincron in shared.js; salvam dupa un mic delay.
-	setTimeout(scheduleSave, 1500);
+	const step = autoStep;
+	cancelAuto();
+	// Starea s-a putut schimba intre timp (ex. naratiune editata):
+	// nu rula pasul vechi, reprogrameaza dupa starea curenta.
+	if (nextAutoStep() !== step) {
+		maybeScheduleAuto();
+		return;
+	}
+	if (step === "voice") generateVoiceover($("generate-voiceover"));
+	else if (step === "render") renderVideo($("render"));
+}
+
+function cancelAuto() {
+	if (autoTimer) clearInterval(autoTimer);
+	autoTimer = null;
+	autoStep = null;
+	const el = $("auto-countdown");
+	if (el) el.textContent = "";
+}
+
+function noteUserActivity(event) {
+	if (!autoTimer) return;
+	// Comutarea modului automat insusi nu conteaza ca interventie.
+	if (event.target && (event.target.id === "auto-mode" || event.target.id === "auto-delay")) return;
+	autoRemaining = autoDelaySeconds();
+	updateAutoCountdown();
 }
 
 // ---------- initializare ----------
@@ -970,7 +1205,30 @@ function bindGlobalControls() {
 	$("use-music").addEventListener("change", () => {
 		if ($("use-music").checked && !$("bg-song").value) pickRandomSong();
 	});
+	$("music-box").addEventListener("toggle", () => {
+		if ($("music-box").open) loadSongFilters();
+	});
+	$("search-songs").addEventListener("click", (event) =>
+		searchSongs(event.currentTarget)
+	);
 	$("random-song").addEventListener("click", pickRandomSong);
+	["song-artist", "song-title"].forEach((id) => {
+		$(id).addEventListener("keydown", (event) => {
+			if (event.key === "Enter") searchSongs($("search-songs"));
+		});
+	});
+	$("auto-mode").addEventListener("change", () => {
+		scheduleSave();
+		if ($("auto-mode").checked) maybeScheduleAuto();
+		else cancelAuto();
+	});
+	$("auto-delay").addEventListener("change", () => {
+		scheduleSave();
+		if ($("auto-mode").checked) maybeScheduleAuto();
+	});
+	["pointerdown", "keydown", "input"].forEach((type) =>
+		document.addEventListener(type, noteUserActivity, true)
+	);
 	$("voice-sample").addEventListener("click", (event) =>
 		playVoiceSample(event.currentTarget)
 	);
