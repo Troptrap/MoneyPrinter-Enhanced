@@ -258,3 +258,5 @@ button.small { padding: 5px 9px; font-size: 0.85rem; }
 }
 .search-errors { color: #b45309; font-size: 0.88rem; margin-top: 6px; }
 #song-player audio { width: 100%; margin-top: 6px; }
+
+.clip-badge { background: #2563eb; }

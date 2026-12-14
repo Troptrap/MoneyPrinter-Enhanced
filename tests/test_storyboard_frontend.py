@@ -63,3 +63,43 @@ def test_voiceover_progress_message_not_truncated():
     assert "narration[:60]" not in main
     assert "{scene_index + 1}/{len(narrated)}: {narration}" in main
     assert "TTS scenă" not in main
+
+
+def test_clip_ranking_ui_exists():
+    html = read("Frontend", "storyboard.html")
+    js = read("Frontend", "storyboard.js")
+    assert 'id="clip-enabled"' in html
+    assert 'id="clip-status"' in html
+    assert "/api/clip/status" in js
+    assert "clip_score" in js
+    assert "visual: scene.visual" in js
+    assert "clip_enabled" in js
+
+
+def test_user_action_stops_auto_mode():
+    js = read("Frontend", "storyboard.js")
+    assert "function stopAutoMode()" in js
+    # generate + split + manual search stop auto instead of merely
+    # restarting the countdown on the old project
+    assert js.count("stopAutoMode();") >= 5
+    assert 'box.checked = false' in js
+
+
+def test_stale_searches_abandoned_on_new_project():
+    js = read("Frontend", "storyboard.js")
+    assert "projectGeneration" in js
+    assert "generation !== projectGeneration" in js
+
+
+def test_project_persists_in_localstorage_not_server():
+    js = read("Frontend", "storyboard.js")
+    assert "localStorage.setItem(PROJECT_STORAGE_KEY" in js
+    assert "localStorage.getItem(PROJECT_STORAGE_KEY" in js
+    # server only receives the project explicitly before voice/render
+    assert js.count('apiPost("/api/project", project)') == 1
+    assert 'fetch("/api/project")' not in js
+    # a failed project upload must abort voice/render, never run them
+    # on the stale project still sitting on the server
+    assert js.count("if (!(await saveProject())) return false;") == 2
+    # late script/split responses must not overwrite a newer action
+    assert js.count("if (generation !== projectGeneration) return;") >= 3
