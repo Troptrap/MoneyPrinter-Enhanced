@@ -49,3 +49,16 @@ def test_auto_mode_and_voice_preview_exist():
     assert "maybeScheduleAuto" in js
     assert "noteUserActivity" in js
     assert "ttsoutput.mp3" in js
+
+
+def test_auto_controls_live_in_sticky_bar():
+    html = read("Frontend", "storyboard.html")
+    bar = html[html.index('id="status-bar"'):html.index('id="global-bar"')]
+    for element_id in ("auto-mode", "auto-delay", "auto-countdown"):
+        assert f'id="{element_id}"' in bar, element_id
+
+
+def test_voiceover_progress_message_not_truncated():
+    main = read("Backend", "main.py")
+    assert "narration[:60]" not in main
+    assert "TTS scenă {scene_index + 1}/{len(narrated)}: {narration}" in main

@@ -22,6 +22,18 @@
 		<div id="status-bar">
 			<div id="status" class="status" aria-live="polite"></div>
 			<div id="progress" class="progress"></div>
+			<div class="auto-row">
+				<label class="inline">
+					<input type="checkbox" id="auto-mode" />
+					Mod automat: continuă singur dacă nu intervin
+				</label>
+				<select id="auto-delay" title="Timp de așteptare înainte de pasul următor">
+					<option value="10">10 secunde</option>
+					<option value="15" selected>15 secunde</option>
+					<option value="20">20 secunde</option>
+				</select>
+				<span id="auto-countdown" class="muted"></span>
+			</div>
 		</div>
 
 		<section class="panel" id="global-bar">
@@ -200,19 +212,6 @@
 					<div id="song-player"></div>
 				</div>
 			</details>
-
-			<div class="actions">
-				<label class="inline">
-					<input type="checkbox" id="auto-mode" />
-					Mod automat: continuă singur dacă nu intervin
-				</label>
-				<select id="auto-delay" title="Timp de așteptare înainte de pasul următor">
-					<option value="10">10 secunde</option>
-					<option value="15" selected>15 secunde</option>
-					<option value="20">20 secunde</option>
-				</select>
-				<span id="auto-countdown" class="muted"></span>
-			</div>
 
 			<div class="actions">
 				<button type="button" id="generate-voiceover">Generează vocea</button>

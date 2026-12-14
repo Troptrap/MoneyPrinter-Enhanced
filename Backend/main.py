@@ -32,6 +32,9 @@ import fleep
 import pydub
 import uuid
 import asyncio
+import math
+import shutil
+import subprocess
 from nltk.tokenize import sent_tokenize
 from werkzeug import serving
 import time
@@ -1214,7 +1217,11 @@ def storyboard_voiceover():
             narration = scene.get("narration", "").strip()
             if not narration:
                 continue
-            message_put(f"TTS scenă: {narration[:60]}")
+            # Mesaj complet, netrunchiat: caseta de progres deruleaza
+            # automat, deci textul lung nu ocupa ecranul.
+            message_put(
+                f"TTS scenă {scene_index + 1}/{len(narrated)}: {narration}"
+            )
             if ttsengine == "gemini":
                 # One Live session per scene; sentence timings estimated
                 # proportionally inside the scene.
@@ -1285,8 +1292,36 @@ def storyboard_voiceover():
     return jsonify({"ok": True, "project": project})
 
 
-def _download_selected_clip(clip):
-    """Download a selected clip deterministically into media/ (cached)."""
+def _fetch_clip_segment(url, seconds, part_path):
+    """Fetch only the first `seconds` of a remote video via ffmpeg.
+
+    Rendering always uses a clip from its start, cut to the scene quota,
+    so for a long Archive.org file the rest is dead weight on Termux.
+    Stream copy, no re-encode; raises on any failure so the caller can
+    fall back to the full download.
+    """
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("ffmpeg lipsește din PATH")
+    subprocess.run(
+        [ffmpeg_bin, "-y", "-v", "error", "-i", url,
+         "-map", "0:v:0", "-t", str(seconds), "-c", "copy", "-an",
+         "-f", "mp4", part_path],
+        check=True, timeout=120, capture_output=True, text=True,
+    )
+    if not os.path.getsize(part_path):
+        raise RuntimeError("segment gol")
+
+
+def _download_selected_clip(clip, needed_seconds=None):
+    """Download a selected clip deterministically into media/ (cached).
+
+    Downloads land in a .part file renamed into place only on success,
+    so an interrupted download is never cached as a truncated clip.
+    A video far longer than the scene needs (Archive.org classics run
+    minutes to hours) is fetched as just its first needed seconds,
+    with the full download as fallback.
+    """
     if clip.get("local_path") and os.path.exists(clip["local_path"]):
         return clip["local_path"]
     url = clip.get("download_url") or clip.get("preview_url")
@@ -1295,16 +1330,55 @@ def _download_selected_clip(clip):
     ext = os.path.splitext(url.split("?")[0])[1].lower()
     if ext not in (".mp4", ".mov", ".webm", ".jpg", ".jpeg", ".png", ".webp"):
         ext = ".mp4" if clip.get("type") == "video" else ".jpg"
-    filename = f"{clip.get('source', 'clip')}_{clip.get('id', uuid.uuid4().hex)}{ext}"
+    duration = clip.get("duration") or 0
+    trim_seconds = None
+    if (clip.get("type") == "video" and needed_seconds
+            and duration > 60 and duration > needed_seconds * 3):
+        trim_seconds = math.ceil(needed_seconds) + 2
+    base = f"{clip.get('source', 'clip')}_{clip.get('id', uuid.uuid4().hex)}"
+    if trim_seconds:
+        filename = f"{base}_first{trim_seconds}s.mp4"
+    else:
+        filename = f"{base}{ext}"
     os.makedirs(MEDIA_DIR, exist_ok=True)
     local_path = os.path.join(MEDIA_DIR, filename)
-    if not os.path.exists(local_path):
-        message_put(f"Descărcare clip {filename}...")
-        with requests.get(url, stream=True, timeout=120) as response:
-            response.raise_for_status()
-            with open(local_path, "wb") as f:
-                for chunk in response.iter_content(65536):
-                    f.write(chunk)
+    if not (os.path.exists(local_path) and os.path.getsize(local_path)):
+        part_path = local_path + ".part"
+        try:
+            if trim_seconds:
+                message_put(
+                    f"Descărcare primele {trim_seconds}s din {filename}...")
+                try:
+                    _fetch_clip_segment(url, trim_seconds, part_path)
+                except Exception as err:
+                    vlog(f"Segment eșuat pentru {filename} ({err}); "
+                         "descărcare integrală")
+                    if os.path.exists(part_path):
+                        os.remove(part_path)
+                    trim_seconds = None
+                    filename = f"{base}{ext}"
+                    local_path = os.path.join(MEDIA_DIR, filename)
+                    part_path = local_path + ".part"
+                    if (os.path.exists(local_path)
+                            and os.path.getsize(local_path)):
+                        clip["local_path"] = local_path
+                        return local_path
+            if not trim_seconds:
+                message_put(f"Descărcare clip {filename}...")
+                with requests.get(url, stream=True, timeout=120) as response:
+                    response.raise_for_status()
+                    with open(part_path, "wb") as f:
+                        for chunk in response.iter_content(65536):
+                            f.write(chunk)
+                if not os.path.getsize(part_path):
+                    raise RuntimeError(f"Descărcare goală: {url}")
+            os.replace(part_path, local_path)
+        except BaseException:
+            if os.path.exists(part_path):
+                os.remove(part_path)
+            raise
+        vlog(f"Clip descărcat: {filename} "
+             f"({os.path.getsize(local_path) / 1e6:.1f} MB)")
     clip["local_path"] = local_path
     return local_path
 
@@ -1340,7 +1414,11 @@ def storyboard_render():
             clips = []
             for clip in scene["selected"]:
                 clips.append({
-                    "path": _download_selected_clip(clip),
+                    "path": _download_selected_clip(
+                        clip,
+                        needed_seconds=scene["audio"]["duration"]
+                        + scene["audio"].get("pause_after", 0),
+                    ),
                     "type": clip.get("type", "video"),
                     "duration": clip.get("duration") or 0,
                 })

@@ -117,6 +117,16 @@ button.small { padding: 5px 9px; font-size: 0.85rem; }
 #voice-preview { margin-top: 12px; }
 #voice-player { width: 100%; }
 #auto-delay { width: auto; }
+.auto-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+	align-items: center;
+	margin-top: 8px;
+	padding-top: 8px;
+	border-top: 1px solid #bfdbfe;
+	font-size: 0.9rem;
+}
 
 .scene-card {
 	background: #fff;
