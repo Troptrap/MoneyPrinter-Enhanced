@@ -19,6 +19,23 @@
 			<p><a href="/">← Flux automat</a> · <a href="/manual.html">Flux manual vechi</a></p>
 		</header>
 
+		<div id="status-bar">
+			<div id="status" class="status" aria-live="polite"></div>
+			<div id="progress" class="progress"></div>
+			<div class="auto-row">
+				<label class="inline">
+					<input type="checkbox" id="auto-mode" />
+					Mod automat: continuă singur dacă nu intervin
+				</label>
+				<select id="auto-delay" title="Timp de așteptare înainte de pasul următor">
+					<option value="10">10 secunde</option>
+					<option value="15" selected>15 secunde</option>
+					<option value="20">20 secunde</option>
+				</select>
+				<span id="auto-countdown" class="muted"></span>
+			</div>
+		</div>
+
 		<section class="panel" id="global-bar">
 			<div class="grid">
 				<label>
@@ -128,14 +145,6 @@
 					<label class="inline"><input type="checkbox" class="media-source" value="flickr" checked /> Flickr</label>
 					<label class="inline"><input type="checkbox" class="media-source" value="archive" checked /> Archive.org</label>
 				</fieldset>
-				<div>
-					<label class="inline">
-						<input type="checkbox" id="use-music" /> Muzică de fundal
-					</label>
-					<button type="button" id="random-song">Melodie aleatorie</button>
-					<input type="hidden" id="bg-song" />
-					<div id="song-player"></div>
-				</div>
 			</div>
 		</section>
 
@@ -162,6 +171,48 @@
 
 		<section class="panel">
 			<h2>4. Voce și video</h2>
+
+			<details id="music-box">
+				<summary>
+					Muzică de fundal — <span id="song-label">niciuna selectată</span>
+				</summary>
+				<div class="music-body">
+					<label class="inline">
+						<input type="checkbox" id="use-music" /> Folosește muzică de fundal
+					</label>
+					<div class="music-filters">
+						<label>
+							Gen
+							<select id="song-genre"><option value="">Oricare</option></select>
+						</label>
+						<label>
+							Stare (mood)
+							<select id="song-mood"><option value="">Oricare</option></select>
+						</label>
+						<label>
+							Instrument
+							<select id="song-instrument"><option value="">Oricare</option></select>
+						</label>
+						<label>
+							Artist
+							<input type="text" id="song-artist" placeholder="caută artist…" />
+						</label>
+						<label>
+							Titlu
+							<input type="text" id="song-title" placeholder="caută titlu…" />
+						</label>
+					</div>
+					<div class="actions">
+						<button type="button" id="search-songs" class="secondary">Caută melodii</button>
+						<button type="button" id="random-song" class="secondary">Aleatorie din filtru</button>
+						<span id="song-count" class="muted"></span>
+					</div>
+					<div id="song-results" class="song-results"></div>
+					<input type="hidden" id="bg-song" />
+					<div id="song-player"></div>
+				</div>
+			</details>
+
 			<div class="actions">
 				<button type="button" id="generate-voiceover">Generează vocea</button>
 				<button type="button" id="render">Generează video</button>
@@ -169,8 +220,10 @@
 					Deschide output.mp4
 				</a>
 			</div>
-			<div id="status" class="status" aria-live="polite"></div>
-			<div id="progress" class="progress"></div>
+			<div id="voice-preview" class="hidden">
+				<p class="muted">Ascultă vocea generată (cu muzica de fundal, dacă e activă) înainte de video:</p>
+				<audio id="voice-player" controls></audio>
+			</div>
 		</section>
 
 		<script src="shared.js"></script>
