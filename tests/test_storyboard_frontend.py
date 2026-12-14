@@ -74,3 +74,12 @@ def test_clip_ranking_ui_exists():
     assert "clip_score" in js
     assert "visual: scene.visual" in js
     assert "clip_enabled" in js
+
+
+def test_user_action_stops_auto_mode():
+    js = read("Frontend", "storyboard.js")
+    assert "function stopAutoMode()" in js
+    # generate + split + manual search stop auto instead of merely
+    # restarting the countdown on the old project
+    assert js.count("stopAutoMode();") >= 5
+    assert 'box.checked = false' in js

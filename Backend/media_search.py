@@ -118,11 +118,22 @@ def _vlog(message):
     print(f"[media] {message}", flush=True)
 
 
+def _is_rate_limited(source, error):
+    text = str(error)
+    if "429" in text:
+        return True
+    # Unsplash signals its hourly quota (50 req/h on demo apps) with
+    # 403, not 429; treating it as a generic error meant every scene
+    # search kept hammering the API and collecting more 403s.
+    return source == "unsplash" and "403" in text
+
+
 def _note_rate_limited(source, error):
     match = re.search(r"retry-after=(\d+)", str(error))
-    cooldown = min(int(match.group(1)) if match else 60, 300)
+    default = 600 if source == "unsplash" else 60
+    cooldown = min(int(match.group(1)) if match else default, 900)
     _cooldown_until[source] = time.time() + cooldown
-    _vlog(f"{source}: 429 rate-limit, pauză {cooldown}s")
+    _vlog(f"{source}: rate-limit, pauză {cooldown}s")
     return cooldown
 
 
@@ -416,7 +427,7 @@ def search_archive(keyword, per_keyword, fetch_json):
                 f"https://archive.org/metadata/{identifier}", None
             )
         except Exception as e:
-            if "429" in str(e):
+            if _is_rate_limited(source, e):
                 raise  # let the caller put the provider in cooldown
             continue
         candidate = normalize_archive_doc(doc, metadata)
@@ -463,8 +474,11 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
                     f", tipul selectat e {media_type}"
                 )
                 continue
+        # Photo-only sources have tight hourly quotas (Unsplash demo:
+        # 50 req/h); one keyword set is enough for the photo reserve.
+        source_keywords = keywords[:1] if source in ("unsplash", "flickr") else keywords
         for effective_type in types:
-         for keyword in keywords:
+         for keyword in source_keywords:
             if source == "archive":
                 cache_key = (source, effective_type, keyword, orientation, per_keyword)
                 if cache_key in _cache:
@@ -480,7 +494,7 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
                     found = search_archive(keyword, per_keyword, fetch_json)
                     _vlog(f"archive '{keyword}': {len(found)} candidați")
                 except Exception as e:
-                    if "429" in str(e):
+                    if _is_rate_limited(source, e):
                         wait = _note_rate_limited(source, e)
                         errors[source] = f"rate-limit, reîncearcă în {wait}s"
                     else:
@@ -507,7 +521,7 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
                 candidates.extend(_cache[cache_key])
                 continue
             if not _throttle(source):
-                errors[source] = "pauză după rate-limit (429)"
+                errors[source] = "pauză după rate-limit"
                 continue
             _vlog(f"{source}/{effective_type} '{keyword}': caut...")
             try:
@@ -515,10 +529,10 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
                 _vlog(f"{source}/{effective_type} '{keyword}': "
                       f"{len(found)} candidați")
             except Exception as e:
-                if "429" in str(e):
+                if _is_rate_limited(source, e):
                     wait = _note_rate_limited(source, e)
                     errors[source] = (
-                        f"rate-limit (429), provider în pauză {wait}s; "
+                        f"rate-limit, provider în pauză {wait}s; "
                         "rezultatele din cache rămân disponibile"
                     )
                 else:

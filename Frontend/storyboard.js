@@ -531,7 +531,7 @@ function selectedItem(scene, item, itemIndex) {
 		scene.selected.splice(itemIndex, 1);
 		scheduleSave();
 		renderScenes();
-		maybeScheduleAuto();
+		stopAutoMode();
 	});
 	el.addEventListener("dragstart", (event) => {
 		el.classList.add("dragging");
@@ -614,7 +614,7 @@ function candidateCard(scene, candidate) {
 		scene.selected.push(toSelected(candidate, false));
 		scheduleSave();
 		renderScenes();
-		maybeScheduleAuto();
+		stopAutoMode();
 	});
 	el.appendChild(btn);
 	return el;
@@ -640,6 +640,7 @@ function toSelected(candidate, auto) {
 // ---------- actiuni per scena ----------
 
 async function regenerateKeywords(scene, button) {
+	stopAutoMode();
 	button.disabled = true;
 	try {
 		const tried = triedKeywordSets[scene.id] || [];
@@ -685,6 +686,7 @@ async function searchScene(scene, button, typeOverride) {
 		return [];
 	}
 	const buttonLabel = button ? button.textContent : "";
+	if (button) stopAutoMode();
 	if (button) {
 		button.disabled = true;
 		button.textContent = "Caut…";
@@ -774,6 +776,7 @@ async function searchScene(scene, button, typeOverride) {
 // tinut in backend (throttle + cooldown la 429), deci paralelismul nu
 // mai loveste cota API.
 async function searchAllScenes() {
+	cancelAuto();
 	const pending = (project.scenes || []).filter(
 		(scene) => !(scene.selected || []).length && (scene.keywords || []).length
 	);
@@ -803,6 +806,7 @@ async function generateScript(button) {
 		setStatus("Completează subiectul întâi.", true);
 		return;
 	}
+	stopAutoMode();
 	button.disabled = true;
 	try {
 		const data = await apiPost(
@@ -831,6 +835,7 @@ async function splitScenes(button) {
 		setStatus("Scriptul e gol.", true);
 		return;
 	}
+	stopAutoMode();
 	button.disabled = true;
 	try {
 		const data = await apiPost(
@@ -1198,10 +1203,34 @@ function cancelAuto() {
 	if (el) el.textContent = "";
 }
 
+function stopAutoMode() {
+	// O actiune explicita a utilizatorului (generare, impartire,
+	// cautare manuala, selectie manuala, editare) opreste modul
+	// automat de tot, nu doar restarteaza countdown-ul: altfel pasul
+	// automat pornea pe proiectul vechi in timp ce utilizatorul
+	// lucra deja la alt subiect. Se reporneste doar manual, din bifa.
+	cancelAuto();
+	const box = $("auto-mode");
+	if (box && box.checked) {
+		box.checked = false;
+		scheduleSave();
+	}
+}
+
 function noteUserActivity(event) {
 	if (!autoTimer) return;
 	// Comutarea modului automat insusi nu conteaza ca interventie.
 	if (event.target && (event.target.id === "auto-mode" || event.target.id === "auto-delay")) return;
+	// Editarea de text e interventie: opreste modul automat.
+	if (
+		event.type === "input" &&
+		event.target &&
+		(event.target.tagName === "TEXTAREA" ||
+			(event.target.tagName === "INPUT" && event.target.type === "text"))
+	) {
+		stopAutoMode();
+		return;
+	}
 	autoRemaining = autoDelaySeconds();
 	updateAutoCountdown();
 }
