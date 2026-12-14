@@ -31,6 +31,7 @@ function defaultProject() {
 			bg_song: null,
 			bg_song_label: null,
 			auto_mode: false,
+		clip_enabled: true,
 			auto_delay: 15,
 			target_scene_seconds: 7,
 			ai_model: "g4f",
@@ -140,6 +141,7 @@ function collectSettings() {
 		bg_song: $("bg-song").value || null,
 		bg_song_label: $("song-label").dataset.label || null,
 		auto_mode: $("auto-mode").checked,
+		clip_enabled: $("clip-enabled").checked,
 		auto_delay: Number($("auto-delay").value) || 15,
 		target_scene_seconds: Number($("target-scene-seconds").value) || 7,
 		pause_seconds: pauseSeconds(),
@@ -170,6 +172,7 @@ function applySettings() {
 	setSongLabel(s.bg_song_label || null);
 	$("music-box").open = !!s.use_music;
 	$("auto-mode").checked = !!s.auto_mode;
+	$("clip-enabled").checked = s.clip_enabled !== false;
 	$("auto-delay").value = String(s.auto_delay || 15);
 	if (s.bg_song) {
 		showSongPlayer($("song-player"), s.bg_song, false);
@@ -574,6 +577,9 @@ function candidateCard(scene, candidate) {
 		duration +
 		(resolution ? " · " + resolution : "") +
 		(candidate.score != null ? " · scor " + candidate.score : "") +
+		(candidate.clip_score != null
+			? ' <span class="badge clip-badge">CLIP ' + candidate.clip_score + "</span>"
+			: "") +
 		"</div></div>";
 
 	// Preview la click pe thumbnail.
@@ -688,6 +694,8 @@ async function searchScene(scene, button, typeOverride) {
 			type: typeOverride || $("media-type").value,
 			orientation: $("format").value,
 			per_keyword: 6,
+			visual: scene.visual || "",
+			clip_enabled: $("clip-enabled").checked,
 		});
 		const candidates = data.candidates || [];
 		candidatesByScene[scene.id] = candidates;
@@ -723,8 +731,12 @@ async function searchScene(scene, button, typeOverride) {
 		if (errorsEl && errorText) {
 			errorsEl.textContent = "Surse cu probleme: " + errorText;
 		}
+		const clipScored = candidates.filter(
+			(c) => c.clip_score != null
+		).length;
 		setStatus(
-			"Scena " + scene.id + ": " + candidates.length + " candidați găsiți."
+			"Scena " + scene.id + ": " + candidates.length + " candidați găsiți." +
+				(clipScored ? " CLIP a scorat " + clipScored + "." : "")
 		);
 		return candidates;
 	} catch (e) {
@@ -1217,6 +1229,7 @@ function bindGlobalControls() {
 			if (event.key === "Enter") searchSongs($("search-songs"));
 		});
 	});
+	$("clip-enabled").addEventListener("change", scheduleSave);
 	$("auto-mode").addEventListener("change", () => {
 		scheduleSave();
 		if ($("auto-mode").checked) maybeScheduleAuto();
@@ -1246,7 +1259,21 @@ function bindGlobalControls() {
 	);
 }
 
+async function loadClipStatus() {
+	try {
+		const response = await fetch("/api/clip/status");
+		const data = await response.json();
+		$("clip-status").textContent = data.installed
+			? "(activ, " + data.threads + " thread-uri)"
+			: "(neinstalat: python scripts/setup_clip.py)";
+		$("clip-enabled").disabled = !data.installed;
+	} catch (e) {
+		$("clip-status").textContent = "";
+	}
+}
+
 document.addEventListener("DOMContentLoaded", () => {
 	bindGlobalControls();
 	loadProject();
+	loadClipStatus();
 });

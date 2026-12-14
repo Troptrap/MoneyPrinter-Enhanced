@@ -425,7 +425,8 @@ def search_archive(keyword, per_keyword, fetch_json):
     return candidates
 
 def search_media(keywords, sources, media_type, orientation, per_keyword,
-                 fetch_json, keys, scene_duration=None):
+                 fetch_json, keys, scene_duration=None, visual=None,
+                 clip_enabled=True):
     """Search all keywords/sources; returns (ranked_candidates, errors).
 
     A failing or unconfigured source is reported in errors and does not
@@ -532,4 +533,9 @@ def search_media(keywords, sources, media_type, orientation, per_keyword,
         candidates, keywords, orientation=orientation,
         scene_duration=scene_duration,
     )
+    if clip_enabled and visual:
+        # Optional local CLIP re-ranking; a no-op when the model is not
+        # installed, so metadata order is the fallback everywhere.
+        import clip_rank
+        ranked = clip_rank.rerank(ranked, visual)
     return ranked, errors

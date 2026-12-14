@@ -17,3 +17,10 @@
 * ASSEMBLY_AI_API_KEY: Your unique AssemblyAI API key is required. You can obtain one [here](https://www.assemblyai.com/app/). This field is optional; if left empty, the subtitle will be created based on the generated script. Subtitles can also be created locally.
 
 Join the [Discord](https://dsc.gg/fuji-community) for support and updates.
+
+## Optional: local CLIP visual ranking
+
+- `CLIP_ENABLED`: `auto` (default, use CLIP when installed), `0` disables.
+- `CLIP_THREADS`: encode threads, default `min(4, CPU count)`.
+- `CLIP_LIB_DIR`, `CLIP_MODEL_PATH`: override the default locations
+  under `models/` (see `scripts/setup_clip.py`).

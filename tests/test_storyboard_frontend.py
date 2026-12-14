@@ -63,3 +63,14 @@ def test_voiceover_progress_message_not_truncated():
     assert "narration[:60]" not in main
     assert "{scene_index + 1}/{len(narrated)}: {narration}" in main
     assert "TTS scenă" not in main
+
+
+def test_clip_ranking_ui_exists():
+    html = read("Frontend", "storyboard.html")
+    js = read("Frontend", "storyboard.js")
+    assert 'id="clip-enabled"' in html
+    assert 'id="clip-status"' in html
+    assert "/api/clip/status" in js
+    assert "clip_score" in js
+    assert "visual: scene.visual" in js
+    assert "clip_enabled" in js
