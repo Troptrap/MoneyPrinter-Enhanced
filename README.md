@@ -33,6 +33,29 @@ See [`.env.example`](.env.example) for the required environment variables.
 
 If you need help, open [EnvironmentVariables.md](EnvironmentVariables.md) for more information.
 
+
+## Local CLIP visual ranking (optional) 🖼️
+
+The storyboard can re-rank media candidates by visual similarity to each
+scene's description, using a local CLIP model (clip.cpp/ggml, CPU only,
+no API key, no extra Python dependency). Without it, ranking falls back
+to metadata exactly as before.
+
+Install (Termux, Linux, macOS, Windows — needs Git, CMake and a C++
+compiler; see the script docstring for per-OS prerequisites):
+
+```bash
+python scripts/setup_clip.py
+```
+
+This builds clip.cpp into `models/clip.cpp/` and downloads the
+157 MB LAION ViT-B/32 q8_0 model into `models/clip/` (both gitignored).
+An existing benchmark install (`~/clip.cpp/build` + `~/clip-benchmark/`)
+is detected and reused. Measured on a phone under Termux: ~265 ms per
+thumbnail at 4 threads with Flask and the browser open. Disable with
+`CLIP_ENABLED=0` in `.env` or the storyboard checkbox; see
+`EnvironmentVariables.md` for the other `CLIP_*` settings.
+
 ## Usage 🛠️
 
 1. Copy the `.env.example` file to `.env` and fill in the required values

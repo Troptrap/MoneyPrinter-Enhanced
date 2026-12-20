@@ -175,3 +175,24 @@ def test_disk_cache_hits_after_restart(tmp_path=None):
     candidates, _ = media_search.search_media(**args)
     assert len(candidates) == 1
     assert len(calls) == 1  # served from disk, provider not hit again
+
+
+def test_unsplash_403_is_rate_limit_with_cooldown():
+    calls = []
+
+    def fetch(url, headers=None):
+        calls.append(url)
+        raise RuntimeError("HTTP 403: Rate Limit Exceeded")
+
+    media_search._cache.clear()
+    media_search._cooldown_until.clear()
+    media_search._last_request.clear()
+    _, errors = media_search.search_media(
+        ["apollo", "moon"], ["unsplash"], "both", "portrait", 6,
+        fetch_json=fetch, keys={"unsplash": "K"},
+    )
+    # One keyword set only for photo sources, then cooldown stops rest.
+    assert len(calls) == 1
+    assert "rate-limit" in errors["unsplash"]
+    assert media_search._cooldown_until["unsplash"] > 0
+    media_search._cooldown_until.clear()

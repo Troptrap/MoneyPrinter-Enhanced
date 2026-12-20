@@ -1,8 +1,9 @@
 // Storyboard: script editabil -> scene -> clipuri per scena -> voce -> video.
 // Contract API: vezi planul overhaul (sectiunile 3, 7, 10).
-// Starea proiectului traieste in `project` si se salveaza automat
-// prin POST /api/project (debounce 800ms). Candidatii de cautare NU se
-// persista; doar selectia si keywords ajung in proiect.
+// Starea proiectului traieste in `project` si se salveaza automat in
+// localStorage (browser), nu pe server. Serverul primeste proiectul
+// doar explicit, inainte de voce/render, pentru ca backend-ul are
+// nevoie de scene acolo. Candidatii de cautare NU se persista.
 
 "use strict";
 
@@ -16,6 +17,7 @@ let triedKeywordSets = {}; // sceneId -> [[...], ...] pentru "avoid"
 let saveTimer = null;
 let pollTimer = null;
 let lastProgressMessage = null;
+let projectGeneration = 0; // creste la generare/impartire: cautarile vechi se abandoneaza
 
 function defaultProject() {
 	return {
@@ -31,6 +33,7 @@ function defaultProject() {
 			bg_song: null,
 			bg_song_label: null,
 			auto_mode: false,
+		clip_enabled: true,
 			auto_delay: 15,
 			target_scene_seconds: 7,
 			ai_model: "g4f",
@@ -140,6 +143,7 @@ function collectSettings() {
 		bg_song: $("bg-song").value || null,
 		bg_song_label: $("song-label").dataset.label || null,
 		auto_mode: $("auto-mode").checked,
+		clip_enabled: $("clip-enabled").checked,
 		auto_delay: Number($("auto-delay").value) || 15,
 		target_scene_seconds: Number($("target-scene-seconds").value) || 7,
 		pause_seconds: pauseSeconds(),
@@ -170,6 +174,7 @@ function applySettings() {
 	setSongLabel(s.bg_song_label || null);
 	$("music-box").open = !!s.use_music;
 	$("auto-mode").checked = !!s.auto_mode;
+	$("clip-enabled").checked = s.clip_enabled !== false;
 	$("auto-delay").value = String(s.auto_delay || 15);
 	if (s.bg_song) {
 		showSongPlayer($("song-player"), s.bg_song, false);
@@ -228,47 +233,58 @@ function aiSelection() {
 	};
 }
 
-// ---------- salvare automata ----------
+// ---------- salvare automata (localStorage) ----------
+
+const PROJECT_STORAGE_KEY = "moneyprinter.storyboard.project.v1";
 
 function scheduleSave() {
 	collectSettings();
 	clearTimeout(saveTimer);
-	saveTimer = setTimeout(saveProject, 800);
+	saveTimer = setTimeout(saveLocalProject, 800);
 }
 
-async function saveProject() {
+function saveLocalProject() {
 	collectSettings();
 	try {
-		await apiPost("/api/project", project);
+		localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(project));
 	} catch (e) {
-		setStatus("Salvarea proiectului a eșuat: " + e.message, true);
+		setStatus("Salvarea locală a proiectului a eșuat: " + e.message, true);
 	}
 }
 
-async function loadProject() {
+// Doar inainte de voce/render: backend-ul citeste scenele de pe server.
+// Intoarce false la esec: apelantul TREBUIE sa opreasca pasul, altfel
+// vocea/renderul ar rula pe proiectul vechi ramas pe server.
+async function saveProject() {
+	saveLocalProject();
 	try {
-		const response = await fetch("/api/project");
-		if (response.status === 404) {
-			applySettings();
-			renderScenes();
-			return;
-		}
-		if (!response.ok) throw new Error("HTTP " + response.status);
-		const data = await response.json();
-		project = Object.assign(defaultProject(), data);
-		project.settings = Object.assign(
-			defaultProject().settings,
-			data.settings || {}
-		);
-		project.scenes = data.scenes || [];
+		await apiPost("/api/project", project);
+		return true;
 	} catch (e) {
-		setStatus("Nu am putut încărca proiectul: " + e.message, true);
+		setStatus("Trimiterea proiectului pe server a eșuat: " + e.message, true);
+		return false;
+	}
+}
+
+function loadProject() {
+	try {
+		const raw = localStorage.getItem(PROJECT_STORAGE_KEY);
+		if (raw) {
+			const data = JSON.parse(raw);
+			project = Object.assign(defaultProject(), data);
+			project.settings = Object.assign(
+				defaultProject().settings,
+				data.settings || {}
+			);
+			project.scenes = data.scenes || [];
+		}
+	} catch (e) {
+		setStatus("Nu am putut încărca proiectul local: " + e.message, true);
 	}
 	applySettings();
 	renderScenes();
-	// Scene existente fara selectie: cauta si preselecteaza automat.
-	await searchAllScenes();
-	maybeScheduleAuto();
+	// Nimic nu porneste singur la incarcarea paginii: nici cautare/
+	// preselectie pe scenele vechi, nici countdown automat.
 }
 
 // ---------- durate si acoperire ----------
@@ -528,6 +544,7 @@ function selectedItem(scene, item, itemIndex) {
 		scene.selected.splice(itemIndex, 1);
 		scheduleSave();
 		renderScenes();
+		stopAutoMode();
 	});
 	el.addEventListener("dragstart", (event) => {
 		el.classList.add("dragging");
@@ -574,6 +591,9 @@ function candidateCard(scene, candidate) {
 		duration +
 		(resolution ? " · " + resolution : "") +
 		(candidate.score != null ? " · scor " + candidate.score : "") +
+		(candidate.clip_score != null
+			? ' <span class="badge clip-badge">CLIP ' + candidate.clip_score + "</span>"
+			: "") +
 		"</div></div>";
 
 	// Preview la click pe thumbnail.
@@ -607,6 +627,7 @@ function candidateCard(scene, candidate) {
 		scene.selected.push(toSelected(candidate, false));
 		scheduleSave();
 		renderScenes();
+		stopAutoMode();
 	});
 	el.appendChild(btn);
 	return el;
@@ -632,6 +653,7 @@ function toSelected(candidate, auto) {
 // ---------- actiuni per scena ----------
 
 async function regenerateKeywords(scene, button) {
+	stopAutoMode();
 	button.disabled = true;
 	try {
 		const tried = triedKeywordSets[scene.id] || [];
@@ -664,7 +686,8 @@ async function regenerateKeywords(scene, button) {
 	}
 }
 
-async function searchScene(scene, button, typeOverride) {
+async function searchScene(scene, button, typeOverride, generation) {
+	if (generation == null) generation = projectGeneration;
 	if (!(scene.keywords || []).length) {
 		setStatus("Scena " + scene.id + " nu are keywords. Adaugă sau regenerează.", true);
 		return [];
@@ -677,6 +700,7 @@ async function searchScene(scene, button, typeOverride) {
 		return [];
 	}
 	const buttonLabel = button ? button.textContent : "";
+	if (button) stopAutoMode();
 	if (button) {
 		button.disabled = true;
 		button.textContent = "Caut…";
@@ -688,29 +712,46 @@ async function searchScene(scene, button, typeOverride) {
 			type: typeOverride || $("media-type").value,
 			orientation: $("format").value,
 			per_keyword: 6,
+			visual: scene.visual || "",
+			clip_enabled: $("clip-enabled").checked,
 		});
+		if (generation !== projectGeneration) return []; // proiect inlocuit intre timp
 		const candidates = data.candidates || [];
 		candidatesByScene[scene.id] = candidates;
-		// Preselectie automata daca selectia e goala. La cautare foto
-		// explicita, inlocuieste si selectia automata anterioara (video
-		// nepotrivit), dar nu atinge selectia manuala.
+		// Preselectie automata daca selectia e goala sau e tot una
+		// automata anterioara (re-cautarea o actualizeaza, inclusiv
+		// dupa re-ranking CLIP). Selectia manuala nu e atinsa.
 		const onlyAuto =
 			(scene.selected || []).length === 1 && scene.selected[0].auto;
 		if (
 			candidates.length &&
-			(!(scene.selected || []).length || (typeOverride === "photo" && onlyAuto))
+			(!(scene.selected || []).length || onlyAuto)
 		) {
-			// Fotografiile sunt rezerva pentru cand video-urile nu se
-			// potrivesc: la cautare mixta preselectam primul video, nu
-			// primul candidat (o foto cu taguri bune poate depasi orice
-			// video la scor). Foto preselectata doar la cautare foto
-			// explicita sau cand nu exista niciun video.
 			const wantPhoto =
 				typeOverride === "photo" ||
 				(!typeOverride && $("media-type").value === "photo");
-			const pick = wantPhoto
-				? candidates[0]
-				: candidates.find((c) => c.type === "video") || candidates[0];
+			const firstVideo = candidates.find((c) => c.type === "video");
+			const scored = candidates.filter((c) => c.clip_score != null);
+			const bestPhoto = scored
+				.filter((c) => c.type === "photo")
+				.sort((a, b) => b.clip_score - a.clip_score)[0];
+			const bestVideo = scored
+				.filter((c) => c.type === "video")
+				.sort((a, b) => b.clip_score - a.clip_score)[0];
+			let pick;
+			if (wantPhoto || !firstVideo) {
+				pick = candidates[0];
+			} else if (
+				bestPhoto &&
+				(!bestVideo || bestPhoto.clip_score >= bestVideo.clip_score + 0.02)
+			) {
+				// O foto clar mai relevanta vizual decat cel mai bun
+				// video castiga preselectia; fara scoruri CLIP ramane
+				// regula veche (video preferat, foto e rezerva).
+				pick = bestPhoto;
+			} else {
+				pick = firstVideo;
+			}
 			scene.selected = [toSelected(pick, true)];
 			scheduleSave();
 		}
@@ -723,9 +764,16 @@ async function searchScene(scene, button, typeOverride) {
 		if (errorsEl && errorText) {
 			errorsEl.textContent = "Surse cu probleme: " + errorText;
 		}
+		const clipScored = candidates.filter(
+			(c) => c.clip_score != null
+		).length;
 		setStatus(
-			"Scena " + scene.id + ": " + candidates.length + " candidați găsiți."
+			"Scena " + scene.id + ": " + candidates.length + " candidați găsiți." +
+				(clipScored ? " CLIP a scorat " + clipScored + "." : "")
 		);
+		// Selectia tocmai s-a putut completa: countdown-ul automat
+		// trebuie (re)pornit, altfel pasul urmator nu mai e anuntat.
+		maybeScheduleAuto();
 		return candidates;
 	} catch (e) {
 		setStatus("Căutarea a eșuat: " + e.message, true);
@@ -742,7 +790,9 @@ async function searchScene(scene, button, typeOverride) {
 // candidat in fiecare. Trei scene in paralel; ritmul per provider e
 // tinut in backend (throttle + cooldown la 429), deci paralelismul nu
 // mai loveste cota API.
-async function searchAllScenes() {
+async function searchAllScenes(generation) {
+	if (generation == null) generation = projectGeneration;
+	cancelAuto();
 	const pending = (project.scenes || []).filter(
 		(scene) => !(scene.selected || []).length && (scene.keywords || []).length
 	);
@@ -751,9 +801,10 @@ async function searchAllScenes() {
 	let next = 0;
 	async function worker() {
 		while (next < pending.length) {
+			if (generation !== projectGeneration) return;
 			const scene = pending[next];
 			next += 1;
-			await searchScene(scene, null);
+			await searchScene(scene, null, null, generation);
 			done += 1;
 			setStatus(
 				"Caut clipuri și preselectez: " + done + "/" + pending.length + " scene…"
@@ -761,6 +812,7 @@ async function searchAllScenes() {
 		}
 	}
 	await Promise.all([worker(), worker(), worker()]);
+	if (generation !== projectGeneration) return;
 	setStatus("Clipuri preselectate pentru " + pending.length + " scene. Corectează unde e cazul.");
 }
 
@@ -772,6 +824,9 @@ async function generateScript(button) {
 		setStatus("Completează subiectul întâi.", true);
 		return;
 	}
+	stopAutoMode();
+	projectGeneration += 1;
+	const generation = projectGeneration;
 	button.disabled = true;
 	try {
 		const data = await apiPost(
@@ -784,11 +839,14 @@ async function generateScript(button) {
 				aiSelection()
 			)
 		);
+		if (generation !== projectGeneration) return; // actiune mai noua intre timp
 		$("script").value = data.script || "";
 		scheduleSave();
 		setStatus("Script generat. Îl poți edita înainte de împărțirea în scene.");
 	} catch (e) {
-		setStatus("Generarea scriptului a eșuat: " + e.message, true);
+		if (generation === projectGeneration) {
+			setStatus("Generarea scriptului a eșuat: " + e.message, true);
+		}
 	} finally {
 		button.disabled = false;
 	}
@@ -800,6 +858,9 @@ async function splitScenes(button) {
 		setStatus("Scriptul e gol.", true);
 		return;
 	}
+	stopAutoMode();
+	projectGeneration += 1;
+	const generation = projectGeneration;
 	button.disabled = true;
 	try {
 		const data = await apiPost(
@@ -813,6 +874,7 @@ async function splitScenes(button) {
 				aiSelection()
 			)
 		);
+		if (generation !== projectGeneration) return; // actiune mai noua intre timp
 		project.output_path = null;
 		project.audio_path = null;
 		project.scenes = (data.scenes || []).map((scene, i) => ({
@@ -835,10 +897,12 @@ async function splitScenes(button) {
 		scheduleSave();
 		renderScenes();
 		setStatus(project.scenes.length + " scene create. Caut clipuri…");
-		await searchAllScenes();
-		maybeScheduleAuto();
+		await searchAllScenes(generation);
+		if (generation === projectGeneration) maybeScheduleAuto();
 	} catch (e) {
-		setStatus("Împărțirea în scene a eșuat: " + e.message, true);
+		if (generation === projectGeneration) {
+			setStatus("Împărțirea în scene a eșuat: " + e.message, true);
+		}
 	} finally {
 		button.disabled = false;
 	}
@@ -879,7 +943,7 @@ async function generateVoiceover(button) {
 	if ($("use-music").checked && !$("bg-song").value) {
 		await pickRandomSong();
 	}
-	await saveProject();
+	if (!(await saveProject())) return false;
 	button.disabled = true;
 	$("progress").textContent = "";
 	startPolling();
@@ -901,6 +965,7 @@ async function generateVoiceover(button) {
 			renderScenes();
 		}
 		project.output_path = null;
+		saveLocalProject();
 		updateVoicePreview(true);
 		setStatus("Voce generată. O poți asculta mai jos, înainte de video.");
 		maybeScheduleAuto();
@@ -928,7 +993,7 @@ async function renderVideo(button) {
 		return false;
 	}
 	cancelAuto();
-	await saveProject();
+	if (!(await saveProject())) return false;
 	button.disabled = true;
 	$("progress").textContent = "";
 	$("output-link").classList.add("hidden");
@@ -1167,10 +1232,34 @@ function cancelAuto() {
 	if (el) el.textContent = "";
 }
 
+function stopAutoMode() {
+	// O actiune explicita a utilizatorului (generare, impartire,
+	// cautare manuala, selectie manuala, editare) opreste modul
+	// automat de tot, nu doar restarteaza countdown-ul: altfel pasul
+	// automat pornea pe proiectul vechi in timp ce utilizatorul
+	// lucra deja la alt subiect. Se reporneste doar manual, din bifa.
+	cancelAuto();
+	const box = $("auto-mode");
+	if (box && box.checked) {
+		box.checked = false;
+		scheduleSave();
+	}
+}
+
 function noteUserActivity(event) {
 	if (!autoTimer) return;
 	// Comutarea modului automat insusi nu conteaza ca interventie.
 	if (event.target && (event.target.id === "auto-mode" || event.target.id === "auto-delay")) return;
+	// Editarea de text e interventie: opreste modul automat.
+	if (
+		event.type === "input" &&
+		event.target &&
+		(event.target.tagName === "TEXTAREA" ||
+			(event.target.tagName === "INPUT" && event.target.type === "text"))
+	) {
+		stopAutoMode();
+		return;
+	}
 	autoRemaining = autoDelaySeconds();
 	updateAutoCountdown();
 }
@@ -1217,6 +1306,7 @@ function bindGlobalControls() {
 			if (event.key === "Enter") searchSongs($("search-songs"));
 		});
 	});
+	$("clip-enabled").addEventListener("change", scheduleSave);
 	$("auto-mode").addEventListener("change", () => {
 		scheduleSave();
 		if ($("auto-mode").checked) maybeScheduleAuto();
@@ -1246,7 +1336,23 @@ function bindGlobalControls() {
 	);
 }
 
+async function loadClipStatus() {
+	try {
+		const response = await fetch("/api/clip/status");
+		const data = await response.json();
+		$("clip-status").textContent = data.available
+			? "(activ, " + data.threads + " thread-uri)"
+			: data.installed
+				? "(dezactivat din .env: CLIP_ENABLED)"
+				: "(neinstalat: python scripts/setup_clip.py)";
+		$("clip-enabled").disabled = !data.available;
+	} catch (e) {
+		$("clip-status").textContent = "";
+	}
+}
+
 document.addEventListener("DOMContentLoaded", () => {
 	bindGlobalControls();
 	loadProject();
+	loadClipStatus();
 });

@@ -19,3 +19,4 @@ srt_equalizer
 termcolor
 google-auth-httplib2
 google-auth-oauthlib
+audioop-lts; python_version >= "3.13"
